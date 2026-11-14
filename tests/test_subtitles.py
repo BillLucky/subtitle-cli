@@ -4,10 +4,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from subtitle_cli.asr import remove_context_echo
 from subtitle_cli.core import Cue, SubtitleError
-from subtitle_cli.formats import quality, read_cues, render, validate
+from subtitle_cli.formats import (
+    protect_dialogue_prefix,
+    quality,
+    read_cues,
+    render,
+    validate,
+)
 from subtitle_cli.layout import segment, wrap
-from subtitle_cli.translate import TranslationResponseError, parse_response, translate
+from subtitle_cli.translate import (
+    TranslationResponseError,
+    parse_response,
+    translate,
+)
 
 
 class SubtitleTests(unittest.TestCase):
@@ -53,6 +64,31 @@ class SubtitleTests(unittest.TestCase):
         self.assertIsNotNone(wrapped)
         self.assertEqual(wrapped.replace("\n", ""), text)
         self.assertFalse(quality([Cue(0, 3500, wrapped)])["layout"])
+
+    def test_untimed_prompt_echo_removed_but_real_speech_preserved(self):
+        words = [
+            {"text": "Hello", "start": 0, "end": 0.4},
+            *[
+                {"text": term, "start": 3, "end": 3}
+                for term in ("The", "Diary", "of", "a", "CEO")
+            ],
+        ]
+        original = {"parts": [{"text": "Hello. The Diary of a CEO.", "words": words}]}
+        cleaned = remove_context_echo(original, "The Diary of a CEO")
+        self.assertEqual(cleaned["context_echo_words_removed"], 5)
+        self.assertEqual(cleaned["parts"][0]["text"], "Hello.")
+        self.assertEqual(len(original["parts"][0]["words"]), 6)
+        self.assertEqual(
+            remove_context_echo(original, "a different title")["parts"],
+            original["parts"],
+        )
+
+    def test_chinese_dialogue_is_not_read_as_a_speaker_label(self):
+        self.assertEqual(protect_dialogue_prefix("我就只说：", "zh"), "我就只说:")
+        self.assertEqual(
+            protect_dialogue_prefix("但脑子里在想：\n为什么？", "zh"),
+            "但脑子里在想:\n为什么？",
+        )
 
     def test_translation_requires_exact_ids(self):
         duplicate = '{"translations":[{"id":1,"text":"一"},{"id":1,"text":"二"}]}'

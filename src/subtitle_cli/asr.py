@@ -8,6 +8,7 @@ import wave
 from pathlib import Path
 
 from .core import LANGUAGE_CODES, LANGUAGES, SubtitleError, write_json
+from .layout import kept
 
 MODEL = "Qwen/Qwen3-ASR-1.7B"
 ALIGNER = "Qwen/Qwen3-ForcedAligner-0.6B"
@@ -66,6 +67,59 @@ def audio_chunks(audio):
             end = left + int(np.argmin(score)) * step + step // 2
         yield start, end
         start = end
+
+
+def remove_context_echo(transcript: dict, context: str) -> dict:
+    """Drop prompt phrases at the end of a chunk when they have no word timing."""
+    terms = {
+        "".join(char.lower() for char in item if kept(char))
+        for item in context.replace(";", ",").split(",")
+        if item.strip()
+    }
+    if not terms:
+        return transcript
+    parts = []
+    removed = 0
+    for part in transcript["parts"]:
+        words = part["words"]
+        end = len(words)
+        while end:
+            last = words[end - 1]
+            if last["start"] != last["end"]:
+                break
+            first = end - 1
+            while (
+                first
+                and words[first - 1]["start"]
+                == last["start"]
+                == words[first - 1]["end"]
+            ):
+                first -= 1
+            if len(words[first:end]) < 4:
+                break
+            suffix = ""
+            cut = end
+            for index in range(end - 1, first - 1, -1):
+                suffix = words[index]["text"].lower() + suffix
+                if suffix in terms:
+                    cut = index
+                    suffix = ""
+            if cut != first:
+                break
+            end = cut
+        if end != len(words):
+            text = part["text"]
+            retained = sum(len(word["text"]) for word in words[:end])
+            positions = [index for index, char in enumerate(text) if kept(char)]
+            aligned = "".join(word["text"] for word in words)
+            if aligned != "".join(text[index] for index in positions):
+                parts.append(part)
+                continue
+            text = text[: positions[retained]] if retained else ""
+            part = {**part, "text": text.rstrip(), "words": words[:end]}
+            removed += len(words) - end
+        parts.append(part)
+    return {**transcript, "parts": parts, "context_echo_words_removed": removed}
 
 
 def capture(

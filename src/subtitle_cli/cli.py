@@ -9,9 +9,16 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .asr import ALIGNER, MODEL, capture
-from .core import LANGUAGES, SubtitleError, atomic_write, write_json
-from .formats import FORMATS, quality, read_cues, render, validate
+from .asr import ALIGNER, MODEL, capture, remove_context_echo
+from .core import LANGUAGES, Cue, SubtitleError, atomic_write, write_json
+from .formats import (
+    FORMATS,
+    protect_dialogue_prefix,
+    quality,
+    read_cues,
+    render,
+    validate,
+)
 from .layout import segment
 from .translate import load_config, translate
 
@@ -68,6 +75,7 @@ def export_tracks(args) -> None:
     )
 
     with output_lock(directory) as state:
+        context_echo_words_removed = 0
         if args.command == "translate":
             source = args.source
             cues = read_cues(media)
@@ -85,6 +93,12 @@ def export_tracks(args) -> None:
                 offline=args.offline,
                 progress=progress,
             )
+            original = remove_context_echo(original, args.context)
+            context_echo_words_removed = original.get("context_echo_words_removed", 0)
+            if context_echo_words_removed:
+                progress(
+                    f"ASR: removed {context_echo_words_removed} untimed prompt words"
+                )
             source, duration = original["language"], original["duration_ms"]
             progress(f"Segmenting {LANGUAGES[source]} transcript")
             cues = segment(original, args.replace)
@@ -104,6 +118,11 @@ def export_tracks(args) -> None:
                         progress,
                     )
 
+        if "zh" in tracks:
+            tracks["zh"] = [
+                Cue(cue.start, cue.end, protect_dialogue_prefix(cue.text, "zh"))
+                for cue in tracks["zh"]
+            ]
         files = {}
         paths = []
         source_times = [(cue.start, cue.end) for cue in cues]
@@ -135,6 +154,7 @@ def export_tracks(args) -> None:
                 "audio_duration_ms": duration,
                 "tracks": report,
                 "source_replacements": getattr(args, "replace", []),
+                "context_echo_words_removed": context_echo_words_removed,
             },
         )
         for path in paths:

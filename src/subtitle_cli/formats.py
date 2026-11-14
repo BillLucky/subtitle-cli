@@ -95,6 +95,20 @@ def render(cues: list[Cue], fmt: str) -> str:
     return ("WEBVTT\n\n" if fmt == "vtt" else "") + "\n\n".join(blocks) + "\n"
 
 
+def protect_dialogue_prefix(text: str, target: str) -> str:
+    # 100LS interprets a short Han phrase followed by a fullwidth colon as a speaker label.
+    if target == "zh":
+        for line in text.splitlines():
+            prefix, delimiter, _ = line.partition("：")
+            if (
+                delimiter
+                and 1 <= len(prefix) <= 6
+                and all("\u4e00" <= char <= "\u9fa5" for char in prefix)
+            ):
+                text = text.replace(line, line.replace("：", ":", 1), 1)
+    return text
+
+
 def quality(cues: list[Cue]) -> dict:
     layout, fast, brief = [], [], []
     for index, cue in enumerate(cues, 1):
