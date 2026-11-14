@@ -1,0 +1,88 @@
+# Subtitle Studio
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [版本发布](https://github.com/BillLucky/subtitle-cli/releases)
+
+从音视频生成时间码一致的英语和简体中文字幕，再在本地浏览器里同步校对。CLI 也支持日语、韩语、西班牙语、法语、德语、意大利语、葡萄牙语和俄语。
+
+![字幕工作台的视频预览、音频波形与中英双语编辑区](docs/images/studio.png)
+
+## 打开编辑器
+
+安装 [uv](https://docs.astral.sh/uv/)，克隆仓库后运行：
+
+```sh
+git clone https://github.com/BillLucky/subtitle-cli.git
+cd subtitle-cli
+uv sync --locked
+uv run --no-sync subtitle studio
+```
+
+打开 [127.0.0.1:8765](http://127.0.0.1:8765)，点 **Open files**，选择一对时间码相同的 UTF-8 SRT 或 WebVTT 字幕。也可以选择音视频边听边校。
+
+命令行预载音视频时，工作台可用 FFmpeg 生成波形：
+
+```sh
+uv run --no-sync subtitle studio \
+  --media video.mp4 --en video.en.srt --zh video.zh.srt \
+  --title "我的视频"
+```
+
+可用 `--port 8766` 指定端口。浏览器预览可用 H.264/AAC MP4、WebM 或 MP3。如果浏览器无法播放原始 MKV，可以先生成预览副本：
+
+```sh
+ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
+  -vf 'scale=-2:480' -c:v libx264 -preset fast -crf 24 \
+  -c:a aac -movflags +faststart preview.mp4
+```
+
+## 校对和修复
+
+- 点字幕即可跳播，也可循环试听。拖动时间轴上选中字幕的左右边缘，可同步调整两轨。将时间轴缩放到 5 秒可微调。
+- **Split** 同步拆分两轨。**Merge…** 先预览当前句及时间轴上的下一句，确认后再合并。合并后的字幕若太长，仍可继续编辑或拆句。
+- 在文本框外按 Cmd/Ctrl+Z，或点击 **Undo**，可撤销已应用的编辑。最近 40 步字幕修改和草稿保存在当前浏览器，刷新后可继续撤销。
+- 旧版误合并后，选中合并后的字幕。如果首尾时间码仍对应原始轨道，点 **Restore source…** 可以按原文件恢复该段的分句、时间码和文字。
+- 画面上的预览每种语言最多两行。可以选 **Below video** 把字幕放到画面下方，完整文字保留在列表和编辑框。
+- **Needs attention** 筛选长行、显示太短或读得太快的字幕。**Glossary** 可为当前项目保存常用术语，预览命中项后应用。**Export** 导出一份包含两轨独立字幕的 ZIP。
+
+[查看项目术语表截图](docs/images/glossary.png)。
+
+刷新后会恢复已应用的字幕修改。通过浏览器选入的媒体需要重新附上。要在其他浏览器或设备使用校对稿，请先导出。
+
+## 生成新字幕
+
+Apple Silicon Mac 可用 MLX 完成本地语音识别。安装 FFmpeg 后运行：
+
+```sh
+uv sync --locked --extra mlx
+uv run --no-sync subtitle run video.mkv --duration 60 -o output/preview
+uv run --no-sync subtitle run video.mkv --format srt,vtt -o output/episode
+```
+
+模型使用 Qwen3-ASR-1.7B 和 Qwen3-ForcedAligner-0.6B。首次按需下载，之后复用 Hugging Face 缓存。可以用 `--offline` 要求使用已缓存模型，`--source en` 手动指定源语言，或用 `--audio-track 1` 选择第二条音轨。
+
+CLI 默认输出中英双轨，源语言为其他语种时另保留原轨。可重复使用 `--also` 增加目标语言，`subtitle languages` 查看代码。只转写原始语言时用 `--original-only`。在同一输出目录重跑相同命令，可复用已完成的识别分块和翻译批次。
+
+## 配置翻译
+
+将配置写到 `~/.config/subtitle-cli/config.toml`，或用 `--config` 指向其他配置文件。
+
+```toml
+[llm]
+base_url = "http://127.0.0.1:8000/v1"
+model = "your-served-model-name"
+# qwen_thinking = false
+# json_mode = true
+# workers = 2
+```
+
+接口需要密钥时，设置 `SUBTITLE_LLM_API_KEY`。也可以用 `SUBTITLE_LLM_BASE_URL` 和 `SUBTITLE_LLM_MODEL` 覆盖地址和模型。翻译会将原文和相邻字幕发到你配置的 Chat Completions 服务。本地浏览器的编辑和导出无需翻译服务。
+
+```sh
+uv run --no-sync subtitle translate episode.en.srt --source en -o output/translation
+uv run --no-sync subtitle convert episode.zh.srt episode.zh.vtt
+uv run --no-sync subtitle check episode.en.srt episode.zh.srt
+```
+
+导入 100LS 时，将两份 SRT 分别放入学习语言和母语的轨道。自动识别和译文仍适合人工复听。CLI 会把阅读速度和行长等问题写进 `*.qa.json`。
+
+[协作指南和问题标签](CONTRIBUTING.md)

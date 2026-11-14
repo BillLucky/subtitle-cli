@@ -17,8 +17,6 @@ const icons = {
   locate: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>',
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
   replace: '<path d="M4 8h14m-3-3 3 3-3 3m5 5H6m3-3-3 3 3 3"/>',
-  split: '<path d="M12 4v16M3 7h6v10H3zm12 0h6v10h-6z"/>',
-  merge: '<path d="M3 7h18v10H3zm3 5h4m-2-2 2 2-2 2m10-2h-4m2-2-2 2 2 2"/>',
   undo: '<path d="m9 5-5 5 5 5m-5-5h11a5 5 0 0 1 0 10h-3"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
@@ -39,6 +37,10 @@ let filter = "all";
 let follow = true;
 let dirty = false;
 let undo = [];
+let glossary = [];
+let confirmChange;
+let timingDrag;
+const HISTORY_LIMIT = 40;
 let waveform = [];
 let waveRate = 8;
 let virtualTime = 0;
@@ -105,15 +107,16 @@ function assess(cue) {
 }
 function save() {
   try {
-    localStorage.setItem(storageKey(), JSON.stringify({ cues, reviewed: [...reviewed] }));
+    localStorage.setItem(storageKey(), JSON.stringify({ cues, reviewed: [...reviewed], undo, glossary }));
     $("save-status").textContent = "Saved in this browser";
   } catch {
     $("save-status").textContent = "Draft storage full";
     toast("Draft storage is unavailable. Export to keep your edits.");
   }
 }
-function toast(message) {
-  $("toast").textContent = message;
+function toast(message, canUndo = false) {
+  $("toast-text").textContent = message;
+  $("toast-undo").hidden = !canUndo;
   $("toast").hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $("toast").hidden = true, 4200);
@@ -186,6 +189,7 @@ function populateInspector() {
   const cue = cues[selected];
   $("merge-button").disabled = selected + 1 >= cues.length;
   $("split-button").disabled = cue.end - cue.start < 2;
+  $("restore-button").hidden = !sourceCues(cue).length;
   $("inspector-title").textContent = "Cue " + (selected + 1);
   $("cue-flag").textContent = flags[selected].join(" · ");
   $("edit-en").value = cue.en;
@@ -245,7 +249,7 @@ function updateMetadata() {
   $("scrub").max = duration() / 1000;
   $("scrub").disabled = !duration();
   for (const id of ["play", "speed", "fullscreen", "loop"]) $(id).disabled = !media.hasAttribute("src");
-  for (const id of ["prev", "next", "replace-button"]) $(id).disabled = !cues.length;
+  for (const id of ["prev", "next", "replace-button", "glossary-button"]) $(id).disabled = !cues.length;
 }
 function updateMedia(src, name, kind) {
   const revision = ++mediaRevision;
@@ -282,7 +286,9 @@ function attach(file) {
 }
 function openProject(payload) {
   project = payload;
-  cues = payload.cues;
+  cues = payload.cues.slice();
+  undo = [];
+  glossary = [];
   reviewed = new Set();
   $("save-status").textContent = "";
   try {
@@ -290,6 +296,8 @@ function openProject(payload) {
     if (Array.isArray(previous?.cues) && previous.cues.length > 0 && cues.length > 0) {
       cues = previous.cues;
       reviewed = new Set(previous.reviewed);
+      undo = Array.isArray(previous.undo) ? previous.undo : [];
+      glossary = Array.isArray(previous.glossary) ? previous.glossary : [];
       $("save-status").textContent = "Local draft restored";
     }
   } catch {
@@ -300,7 +308,6 @@ function openProject(payload) {
   active = -1;
   virtualTime = 0;
   tileStart = 0;
-  undo = [];
   $("search").value = "";
   setFilter("all");
   $("project-title").textContent = payload.title || "Subtitle Studio";
@@ -340,8 +347,16 @@ function refreshPlayback() {
     if (follow && !dirty && !media.paused && index >= 0) scrollCue(index);
   }
   const mode = $("display-mode").value;
-  $("caption-en").textContent = mode === "en" || mode === "both" ? cues[index]?.en || "" : "";
-  $("caption-zh").textContent = mode === "zh" || mode === "both" ? cues[index]?.zh || "" : "";
+  const cue = cues[index];
+  const english = mode !== "off" && mode !== "zh" ? cue?.en || "" : "";
+  const chinese = mode !== "off" && mode !== "en" ? cue?.zh || "" : "";
+  $("caption-en").textContent = english;
+  $("caption-zh").textContent = chinese;
+  const clipped = [english, chinese].some((text) => {
+    const lines = text.split("\n");
+    return lines.length > 2 || lines.some((line) => width(line) > 42);
+  });
+  $("preview-note").hidden = !clipped;
   drawTimeline();
 }
 function setFilter(value) {
@@ -369,7 +384,7 @@ function drawTimeline() {
   ctx.clearRect(0, 0, w, h);
   const span = Number($("zoom").value) * 1000;
   const at = time();
-  if (at < tileStart || at >= tileStart + span) tileStart = Math.floor(at / span) * span;
+  if (!timingDrag && (at < tileStart || at >= tileStart + span)) tileStart = Math.floor(at / span) * span;
   const offset = (ms) => (ms - tileStart) / span * w;
   const right = tileStart + span;
   $("timeline-window").textContent = formatTime(tileStart) + "–" + formatTime(right);
@@ -393,7 +408,8 @@ function drawTimeline() {
       ctx.fillRect(offset(i * 1000 / waveRate), 49 - height, barWidth, height * 2);
     }
   }
-  for (const [index, cue] of cues.entries()) {
+  for (const [index, original] of cues.entries()) {
+    const cue = timingDrag?.index === index ? timingDrag.cue : original;
     if (cue.start >= right) break;
     if (cue.end < tileStart) continue;
     const x = Math.max(0, offset(cue.start)), end = Math.min(w, offset(cue.end));
@@ -401,6 +417,12 @@ function drawTimeline() {
     ctx.beginPath();
     ctx.roundRect(x, 80, Math.max(1, end - x - 1), 13, 3);
     ctx.fill();
+    if (index === selected) {
+      ctx.fillStyle = "#f4fff9";
+      for (const boundary of [cue.start, cue.end]) {
+        if (boundary >= tileStart && boundary < right) ctx.fillRect(offset(boundary) - 1, 76, 3, 21);
+      }
+    }
   }
   const x = offset(at);
   ctx.fillStyle = "#e7fff5";
@@ -416,9 +438,9 @@ function validateEdit(cue, index, through = index) {
     if (!cue[lang].trim() || cue[lang].includes("-->") || cue[lang].split("\n").some((line) => !line.trim())) throw Error("Enter subtitle text in both languages without blank lines.");
   }
 }
-function remember() {
-  undo.push({ cues: cues.slice(), reviewed: [...reviewed], selected });
-  if (undo.length > 24) undo.shift();
+function remember(edits) {
+  undo.push({ edits, reviewed: [...reviewed], selected });
+  if (undo.length > HISTORY_LIMIT) undo.shift();
 }
 function updateAfterEdit() {
   flags = cues.map(assess);
@@ -429,7 +451,7 @@ function updateAfterEdit() {
   refreshPlayback();
 }
 function applyChanges(changes) {
-  remember();
+  remember(changes.map(({ index }) => ({ index, count: 1, rows: [cues[index]] })));
   for (const { index, cue } of changes) {
     cues[index] = cue;
     reviewed.delete(index);
@@ -437,7 +459,7 @@ function applyChanges(changes) {
   updateAfterEdit();
 }
 function replaceCues(count, newRows) {
-  remember();
+  remember([{ index: selected, count: newRows.length, rows: cues.slice(selected, selected + count) }]);
   const delta = newRows.length - count;
   reviewed = new Set([...reviewed].flatMap((index) => {
     if (index < selected) return [index];
@@ -496,21 +518,59 @@ form.addEventListener("submit", (event) => {
 $("undo").onclick = () => {
   if (!ensureDraft() || !undo.length) return;
   const previous = undo.pop();
-  cues = previous.cues;
+  for (const { index, count, rows } of previous.edits) {
+    cues.splice(index, count, ...rows);
+  }
   reviewed = new Set(previous.reviewed);
   selected = previous.selected;
   active = -1;
   updateAfterEdit();
+  toast("Last edit undone.");
 };
+$("toast-undo").onclick = () => $("undo").click();
+
+function sourceCues(cue) {
+  const first = project.cues.findIndex((original) => original.start === cue.start);
+  if (first < 0) return [];
+  const pastLast = project.cues.findIndex((original, index) => index >= first && original.end >= cue.end);
+  if (pastLast <= first || project.cues[pastLast].end !== cue.end) return [];
+  return project.cues.slice(first, pastLast + 1);
+}
+
+function proposeChange(title, summary, label, action, rows = []) {
+  $("change-title").textContent = title;
+  $("change-summary").textContent = summary;
+  $("change-confirm").textContent = label;
+  $("change-form").querySelector(".dialog-error").hidden = true;
+  $("change-preview").replaceChildren(...rows.flatMap((row) => [
+    el("p", "change-copy", row.en),
+    el("p", "change-copy", row.zh),
+  ]));
+  confirmChange = action;
+  $("change-dialog").showModal();
+}
+$("change-form").onsubmit = (event) => submit(event, () => confirmChange());
+
 $("merge-button").onclick = () => {
   if (!ensureDraft() || !cues[selected + 1]) return;
   const first = cues[selected], second = cues[selected + 1];
   const merged = { ...first, end: second.end, en: first.en + "\n" + second.en, zh: first.zh + "\n" + second.zh };
-  try {
+  const numbers = (selected + 1) + " and " + (selected + 2);
+  const lineCounts = " The result has " + merged.en.split("\n").length + " English and " + merged.zh.split("\n").length + " Chinese lines.";
+  proposeChange("Merge with next cue?", "Cues " + numbers + " will become one cue in both tracks." + lineCounts, "Merge both tracks", () => {
     validateEdit(merged, selected, selected + 1);
     replaceCues(2, [merged]);
-    toast("Merged with the next cue. Review the new line lengths.");
-  } catch (error) { toast(error.message); }
+    toast("Merged cues " + numbers + ".", true);
+  }, [merged]);
+};
+$("restore-button").onclick = () => {
+  if (!ensureDraft()) return;
+  const originals = sourceCues(cues[selected]);
+  if (!originals.length) return;
+  proposeChange("Restore original cues?", "Replace this merged cue with the " + originals.length + " cues from the imported files. This also restores their original wording.", "Restore source cues", () => {
+    replaceCues(1, originals);
+    toast("Restored " + originals.length + " original cues.", true);
+  });
 };
 $("split-button").onclick = () => {
   if (!ensureDraft() || selected < 0) return;
@@ -535,7 +595,7 @@ $("split-form").onsubmit = (event) => submit(event, async () => {
   validateEdit(before, selected);
   validateEdit(after, selected);
   replaceCues(1, [before, after]);
-  toast("Split both subtitle tracks.");
+  toast("Split both subtitle tracks.", true);
 });
 $("review").onclick = () => {
   if (!ensureDraft() || selected < 0) return;
@@ -550,7 +610,11 @@ $("follow").onclick = () => {
   $("follow").setAttribute("aria-pressed", String(follow));
   if (follow) scrollCue(active);
 };
-$("search").addEventListener("input", () => { updateList(); list.scrollTop = 0; });
+$("search").addEventListener("input", () => {
+  updateList();
+  if ($("search").value.trim()) list.scrollTop = 0;
+  else scrollCue(selected);
+});
 document.querySelectorAll("[data-filter]").forEach((button) => button.onclick = () => setFilter(button.dataset.filter));
 $("play").onclick = $("stage-play").onclick = togglePlay;
 $("prev").onclick = () => step(-1);
@@ -565,13 +629,82 @@ $("fullscreen").onclick = () => {
   else $("stage").requestFullscreen?.().catch(() => toast("Fullscreen is unavailable."));
 };
 $("speed").onchange = () => media.playbackRate = Number($("speed").value);
-$("display-mode").onchange = refreshPlayback;
+$("display-mode").onchange = () => {
+  const below = $("display-mode").value === "below";
+  const overlay = $("caption-overlay");
+  overlay.classList.toggle("below", below);
+  if (below) $("stage").after(overlay);
+  else $("stage").append(overlay);
+  refreshPlayback();
+};
 $("scrub").oninput = () => seek(Number($("scrub").value) * 1000);
 $("zoom").onchange = () => { tileStart = Math.floor(time() / (Number($("zoom").value) * 1000)) * Number($("zoom").value) * 1000; drawTimeline(); };
-canvas.addEventListener("click", (event) => {
-  const target = tileStart + (event.clientX - canvas.getBoundingClientRect().left) / canvas.clientWidth * Number($("zoom").value) * 1000;
-  seek(target);
-  setSelection(cueAt(target), { jump: false });
+function timelinePoint(event) {
+  const bounds = canvas.getBoundingClientRect();
+  const span = Number($("zoom").value) * 1000;
+  const x = event.clientX - bounds.left;
+  return { time: tileStart + x / bounds.width * span, tolerance: 10 / bounds.width * span, row: event.clientY - bounds.top };
+}
+function timingEdge({ time: position, row, tolerance }) {
+  if (selected < 0 || row < 71) return;
+  const cue = cues[selected];
+  const fromStart = Math.abs(position - cue.start);
+  const fromEnd = Math.abs(position - cue.end);
+  if (Math.min(fromStart, fromEnd) < tolerance) return fromStart < fromEnd ? "start" : "end";
+}
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  const boundary = timingEdge(timelinePoint(event));
+  if (!boundary || !ensureDraft()) return;
+  media.pause();
+  canvas.setPointerCapture(event.pointerId);
+  timingDrag = { boundary, pointer: event.pointerId, index: selected, cue: { ...cues[selected] } };
+  event.preventDefault();
+});
+canvas.addEventListener("pointermove", (event) => {
+  const point = timelinePoint(event);
+  canvas.classList.toggle("resize-cue", Boolean(timingDrag || timingEdge(point)));
+  if (timingDrag?.pointer !== event.pointerId) return;
+  const { index, cue, boundary } = timingDrag;
+  const position = Math.round(point.time);
+  if (boundary === "start") {
+    cue.start = Math.max(cues[index - 1]?.end || 0, Math.min(cue.end - 1, position));
+  } else {
+    const latest = Math.min(cues[index + 1]?.start ?? Infinity,
+      Number.isFinite(media.duration) ? duration() : Infinity);
+    cue.end = Math.max(cue.start + 1, Math.min(latest, position));
+  }
+  $("edit-" + boundary).value = formatTime(cue[boundary], true);
+  drawTimeline();
+});
+canvas.addEventListener("pointerup", (event) => {
+  if (event.button !== 0) return;
+  if (!timingDrag) {
+    const target = timelinePoint(event).time;
+    seek(target);
+    setSelection(cueAt(target), { jump: false });
+    return;
+  }
+  if (timingDrag.pointer !== event.pointerId) return;
+  const { index, cue } = timingDrag;
+  timingDrag = undefined;
+  try {
+    validateEdit(cue, index);
+    if (cue.start !== cues[index].start || cue.end !== cues[index].end) {
+      applyChanges([{ index, cue }]);
+      toast("Cue timing updated in both tracks.", true);
+    }
+  } catch (error) {
+    toast(error.message);
+  }
+  populateInspector();
+  drawTimeline();
+});
+canvas.addEventListener("pointercancel", () => {
+  if (!timingDrag) return;
+  timingDrag = undefined;
+  populateInspector();
+  drawTimeline();
 });
 new ResizeObserver(drawTimeline).observe(canvas);
 for (const type of ["timeupdate", "seeked"]) media.addEventListener(type, refreshPlayback);
@@ -643,11 +776,90 @@ $("replace-form").onsubmit = (event) => submit(event, async () => {
   if (!changes.length) throw Error("No matching cues.");
   for (const { cue, index } of changes) validateEdit(cue, index);
   applyChanges(changes);
-  toast("Updated " + changes.length + " cues.");
+  toast("Updated " + changes.length + " cues.", true);
 });
+function glossaryMatches() {
+  const replacements = [];
+  for (const lang of ["en", "zh"]) {
+    const rules = glossary.filter((rule) => rule.lang === lang);
+    if (!rules.length) continue;
+    const byTerm = new Map(rules.map((rule) => [rule.find, rule.use]));
+    const pattern = [...byTerm.keys()].sort((a, b) => b.length - a.length)
+      .map((term) => term.replace(/[^\p{L}\p{N} ]/gu, (char) => "\\u{" + char.codePointAt(0).toString(16) + "}"))
+      .join("|");
+    replacements.push({ lang, byTerm, pattern: new RegExp(pattern, "gu") });
+  }
+  return cues.flatMap((cue, index) => {
+    const changed = { ...cue };
+    for (const { lang, pattern, byTerm } of replacements) {
+      changed[lang] = cue[lang].replace(pattern, (match) => byTerm.get(match));
+    }
+    return changed.en !== cue.en || changed.zh !== cue.zh ? [{ index, cue: changed }] : [];
+  });
+}
+function showGlossary() {
+  $("glossary-rules").replaceChildren(...glossary.map((rule, index) => {
+    const row = el("div", "glossary-row");
+    const label = rule.lang === "en" ? "EN" : "中文";
+    const remove = el("button", "button subtle", "Remove");
+    remove.type = "button";
+    remove.onclick = () => {
+      glossary.splice(index, 1);
+      save();
+      showGlossary();
+    };
+    row.append(el("span", "", label + " · " + rule.find + " → " + rule.use), remove);
+    return row;
+  }));
+  $("glossary-apply").disabled = !glossary.length;
+}
+$("glossary-button").onclick = () => {
+  if (!ensureDraft()) return;
+  $("glossary-error").hidden = true;
+  showGlossary();
+  $("glossary-dialog").showModal();
+};
+$("glossary-form").onsubmit = (event) => {
+  event.preventDefault();
+  const rule = { lang: $("glossary-lang").value, find: $("glossary-find").value.trim(), use: $("glossary-use").value.trim() };
+  const error = $("glossary-error");
+  error.hidden = true;
+  if (!rule.find || !rule.use || rule.find === rule.use || rule.use.includes("-->")) {
+    error.textContent = "Enter two different subtitle terms.";
+    error.hidden = false;
+    return;
+  }
+  const prior = glossary.findIndex((item) => item.lang === rule.lang && item.find === rule.find);
+  if (prior >= 0) glossary[prior] = rule;
+  else glossary.push(rule);
+  $("glossary-find").value = "";
+  $("glossary-use").value = "";
+  save();
+  showGlossary();
+};
+$("glossary-apply").onclick = () => {
+  const changes = glossaryMatches();
+  if (!changes.length) {
+    $("glossary-error").textContent = "No exact matches in this project.";
+    $("glossary-error").hidden = false;
+    return;
+  }
+  $("glossary-dialog").close();
+  proposeChange("Apply project glossary?", "Update " + changes.length + " cues using the saved terms. Exact matches are case-sensitive.", "Apply glossary", () => {
+    for (const { cue, index } of changes) validateEdit(cue, index);
+    applyChanges(changes);
+    toast("Glossary applied to " + changes.length + " cues.", true);
+  }, changes.slice(0, 3).map(({ cue }) => cue));
+};
 document.addEventListener("keydown", (event) => {
   if (event.isComposing || document.querySelector("dialog[open]")) return;
   if (event.key === "Escape" && dirty) { populateInspector(); return; }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" &&
+      !event.shiftKey && !event.target.closest("input,textarea,[contenteditable]") && undo.length) {
+    event.preventDefault();
+    $("undo").click();
+    return;
+  }
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && dirty) { form.requestSubmit(); return; }
   if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest("input,textarea,select") || (event.key === " " && event.target.closest("button"))) return;
   const actions = {

@@ -30,7 +30,7 @@
           <div class="panel-heading"><h2 id="preview-title">Preview</h2>
             <div class="preview-options">
               <label class="sr-only" for="display-mode">Caption display</label>
-              <select id="display-mode"><option value="both">Dual captions</option><option value="en">English</option><option value="zh">中文</option><option value="off">Captions off</option></select>
+              <select id="display-mode"><option value="both">Dual captions</option><option value="below">Below video</option><option value="en">English</option><option value="zh">中文</option><option value="off">Captions off</option></select>
               <button class="icon-button" id="attach-button" data-icon="video" title="Attach media" aria-label="Attach media"></button>
               <input type="file" id="attach-file" accept="video/*,audio/*,.mp4,.webm,.mp3,.m4a,.wav" hidden>
             </div>
@@ -44,6 +44,7 @@
               <div id="caption-en" lang="en"></div><div id="caption-zh" lang="zh-Hans"></div>
             </div>
           </div>
+          <p id="preview-note" class="preview-note" hidden>Long caption · Full text in Captions</p>
           <label class="sr-only" for="scrub">Playback position</label>
           <input type="range" id="scrub" class="scrub" min="0" max="100" value="0" step="0.01" disabled>
           <div class="transport">
@@ -62,7 +63,7 @@
           <div class="panel-heading"><h2 id="timeline-title">Timeline</h2><div class="timeline-options">
             <span id="timeline-window" class="mono"></span>
             <label class="sr-only" for="zoom">Timeline zoom</label>
-            <select id="zoom"><option value="15">15 sec</option><option value="30" selected>30 sec</option><option value="60">60 sec</option></select>
+            <select id="zoom"><option value="5">5 sec</option><option value="15">15 sec</option><option value="30" selected>30 sec</option><option value="60">60 sec</option></select>
           </div></div>
           <div class="timeline-scroll" id="timeline-scroll">
             <canvas id="timeline" aria-label="Audio waveform and cue timeline. Use the playback slider for keyboard seeking."></canvas>
@@ -77,6 +78,7 @@
         </div>
         <div class="review-tools">
           <div class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="Find dialogue, cue, or time…" aria-label="Search captions"><kbd>/</kbd></div>
+          <button class="button subtle" id="glossary-button" disabled>Glossary</button>
           <button class="icon-button" id="replace-button" data-icon="replace" aria-label="Find and replace" title="Find and replace"></button>
         </div>
         <div class="filters" aria-label="Filter captions">
@@ -90,9 +92,9 @@
           <div class="inspector-heading">
             <div><strong id="inspector-title">Edit cue</strong><span id="cue-flag" class="cue-flag"></span></div>
             <div class="inspector-actions">
-              <button type="button" class="icon-button" id="split-button" data-icon="split" aria-label="Split cue" title="Split cue"></button>
-              <button type="button" class="icon-button" id="merge-button" data-icon="merge" aria-label="Merge with next cue" title="Merge with next cue"></button>
-              <button type="button" class="icon-button" id="undo" data-icon="undo" aria-label="Undo last edit" title="Undo last edit" disabled></button>
+              <button type="button" class="button subtle" id="split-button" title="Split cue into two">Split</button>
+              <button type="button" class="button subtle" id="merge-button" title="Preview a merge with the next cue">Merge…</button>
+              <button type="button" class="button subtle" id="undo" data-icon="undo" title="Undo last edit" disabled>Undo</button>
             </div>
           </div>
           <div class="edit-texts">
@@ -102,6 +104,7 @@
           <div class="edit-footer">
             <label class="time-field"><span>In</span><input id="edit-start" aria-label="Start time" inputmode="decimal" required></label>
             <label class="time-field"><span>Out</span><input id="edit-end" aria-label="End time" inputmode="decimal" required></label>
+            <button type="button" id="restore-button" class="button subtle" hidden>Restore source…</button>
             <button type="button" class="icon-button" id="review" data-icon="check" aria-pressed="false" aria-label="Mark as reviewed" title="Mark as reviewed"></button>
             <button type="submit" class="button primary" id="apply" disabled>Apply edit</button>
           </div>
@@ -110,7 +113,7 @@
       </section>
     </div>
   </main>
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" hidden><span id="toast-text" role="status"></span><button type="button" class="button subtle" id="toast-undo" hidden>Undo</button></div>
 
   <dialog id="import-dialog">
     <form id="import-form">
@@ -142,6 +145,29 @@
       <p id="replace-summary"></p><p class="dialog-error" role="alert" hidden></p>
       <button class="button primary" type="submit">Replace all matches</button>
     </form>
+  </dialog>
+  <dialog id="change-dialog" aria-labelledby="change-title">
+    <form id="change-form">
+      <div class="dialog-heading"><h2 id="change-title"></h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+      <p id="change-summary"></p><div id="change-preview"></div>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button" data-close>Cancel</button><button type="submit" class="button primary" id="change-confirm"></button></div>
+    </form>
+  </dialog>
+  <dialog id="glossary-dialog" aria-labelledby="glossary-title">
+    <div class="dialog-heading"><h2 id="glossary-title">Project glossary</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+    <p>Save preferred spellings and terms, then review the matches before applying them.</p>
+    <form id="glossary-form">
+      <div class="glossary-inputs">
+        <label>Track<select id="glossary-lang"><option value="en">English</option><option value="zh">简体中文</option></select></label>
+        <label>Find<input id="glossary-find" required maxlength="160"></label>
+        <label>Use instead<input id="glossary-use" required maxlength="160"></label>
+      </div>
+      <p id="glossary-error" class="dialog-error" role="alert" hidden></p>
+      <button type="submit" class="button">Save term</button>
+    </form>
+    <div id="glossary-rules"></div>
+    <div class="dialog-actions"><button type="button" class="button primary" id="glossary-apply">Review changes</button></div>
   </dialog>
   <dialog id="split-dialog">
     <form id="split-form">

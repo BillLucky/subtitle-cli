@@ -183,3 +183,32 @@ dialog input, dialog select { display: block; margin-top: 4px; width: 100%; min-
 .inspector-actions { display: flex; gap: 4px; }
 #split-dialog .edit-texts label { margin-bottom: 2px; }
 #split-dialog .button { margin-top: 12px; }
+
+.stage { container-type: size; }
+.caption-overlay { bottom: 4%; left: 3%; right: 3%; gap: 2px; }
+.caption-overlay div {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: clamp(10px, 4.8cqh, 17px);
+  line-height: 1.25;
+  padding: 1px 7px;
+}
+.stage:fullscreen .caption-overlay div { font-size: clamp(12px, 4.8cqh, 30px); }
+.caption-overlay.below { position: static; padding: 6px 10px; background: #141a1b; }
+.caption-overlay.below div { font-size: 13px; }
+.preview-note { padding: 3px 12px 0; color: var(--amber); font-size: 11px; }
+.inspector-actions .button { height: 27px; padding-inline: 6px; }
+.inspector-heading { gap: 5px; }
+.inspector-actions { flex: none; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 12px; }
+#change-preview { max-height: min(32vh, 240px); overflow: auto; }
+.change-copy { border: 1px solid var(--line); padding: 7px 9px; border-radius: 6px; white-space: pre-line; overflow-wrap: anywhere; }
+.toast { display: flex; align-items: center; gap: 10px; }
+#toast-undo { height: 28px; }
+.glossary-inputs { display: grid; grid-template-columns: .7fr 1fr 1fr; gap: 8px; }
+#glossary-rules { margin-top: 12px; max-height: 240px; overflow: auto; }
+.glossary-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); padding: 7px 0; overflow-wrap: anywhere; }
+#timeline { touch-action: none; }
+#timeline.resize-cue { cursor: ew-resize; }
