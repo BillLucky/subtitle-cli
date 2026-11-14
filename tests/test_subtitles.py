@@ -66,7 +66,7 @@ class SubtitleTests(unittest.TestCase):
         settings = {"base_url": "http://localhost/v1", "model": "example"}
         long = json.dumps({"translations": [{"id": 1, "text": "publicité " * 14}]})
         short = json.dumps(
-            {"text": "La publicité coûte plus cher. Toujours aucun bénéfice."}
+            {"variants": ["La publicité coûte plus cher. Toujours aucun bénéfice."]}
         )
         with (
             tempfile.TemporaryDirectory() as directory,
