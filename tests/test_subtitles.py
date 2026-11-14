@@ -1,0 +1,86 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from subtitle_cli.core import Cue, SubtitleError
+from subtitle_cli.formats import quality, read_cues, render, validate
+from subtitle_cli.layout import segment, wrap
+from subtitle_cli.translate import TranslationResponseError, parse_response, translate
+
+
+class SubtitleTests(unittest.TestCase):
+    def test_export_round_trip_at_hour_boundary(self):
+        cues = [
+            Cue(3_599_000, 3_600_040, "Research & development"),
+            Cue(3_600_040, 3_602_030, "<test> 人工智能"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            for fmt in ("srt", "vtt"):
+                path = Path(directory) / f"test.{fmt}"
+                path.write_text(render(cues, fmt), encoding="utf-8")
+                self.assertEqual(read_cues(path), cues)
+
+    def test_structural_errors_are_detected(self):
+        for later in (Cue(999, 2000, "Overlaps"), Cue(1000, 1000, "Zero duration")):
+            with self.assertRaises(SubtitleError):
+                validate([Cue(0, 1000, "Earlier"), later])
+
+    def test_segmentation_preserves_punctuation_and_does_not_overlap(self):
+        text = "We earned $500. Then we reinvested it in the business, because we wanted to grow."
+        names = "We earned 500 Then we reinvested it in the business because we wanted to grow".split()
+        rows = [
+            {"text": name, "start": i * 0.4, "end": i * 0.4 + 0.44}
+            for i, name in enumerate(names)
+        ]
+        cues = segment(
+            {
+                "language": "en",
+                "duration_ms": 12_000,
+                "parts": [{"start": 2, "end": 12, "text": text, "words": rows}],
+            }
+        )
+        self.assertTrue(cues[0].text.endswith("$500."))
+        self.assertEqual(" ".join(" ".join(cue.text.split()) for cue in cues), text)
+        self.assertGreaterEqual(cues[0].start, 2000)
+        validate(cues, 12_000)
+        self.assertFalse(quality(cues)["layout"])
+
+    def test_cjk_wrap_preserves_text(self):
+        text = "我们每个月都把营业收入和成本分开记录，每个月都会计算广告支出。"
+        wrapped = wrap(text, "zh", lexical=False)
+        self.assertIsNotNone(wrapped)
+        self.assertEqual(wrapped.replace("\n", ""), text)
+        self.assertFalse(quality([Cue(0, 3500, wrapped)])["layout"])
+
+    def test_translation_requires_exact_ids(self):
+        duplicate = '{"translations":[{"id":1,"text":"一"},{"id":1,"text":"二"}]}'
+        with self.assertRaises(TranslationResponseError):
+            parse_response(duplicate, [1, 2])
+        reordered = '{"translations":[{"id":2,"text":"二"},{"id":1,"text":"一"}]}'
+        self.assertEqual(parse_response(reordered, [1, 2]), ["一", "二"])
+
+    def test_translation_cache_does_not_change_timing(self):
+        cues = [Cue(420, 1950, "No profit yet.")]
+        settings = {"base_url": "http://localhost/v1", "model": "example"}
+        response = json.dumps(
+            {"translations": [{"id": 1, "text": "Noch kein Gewinn."}]}
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch(
+                "subtitle_cli.translate.request",
+                return_value=response,
+            ) as request,
+        ):
+            for _ in range(2):
+                result = translate(
+                    cues, "en", "de", settings, Path(directory), progress=lambda _: None
+                )
+                self.assertEqual(result, [Cue(420, 1950, "Noch kein Gewinn.")])
+            request.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
