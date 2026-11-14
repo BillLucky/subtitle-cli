@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101516">
+  <title>Subtitle Studio</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Subtitle Studio home"><span class="brand-mark" data-icon="wave"></span>Subtitle <span>Studio</span></a>
+    <span class="top-divider"></span>
+    <span class="workspace"><i></i> Local workspace</span>
+    <span id="save-status" class="save-status" role="status"></span>
+    <button class="button" id="import-button" data-icon="folder">Open files</button>
+    <button class="button primary" id="export-button" data-icon="download" disabled>Export</button>
+  </header>
+
+  <main>
+    <div class="project-bar">
+      <div class="project-heading"><h1 id="project-title">Subtitle Studio</h1><p id="project-details">Open a pair of subtitle files to start reviewing.</p></div>
+      <button class="button subtle" id="help-button" data-icon="keyboard" title="Keyboard shortcuts"><span>Shortcuts</span></button>
+    </div>
+
+    <div class="workspace-grid">
+      <div class="left-pane">
+        <section class="panel preview-panel" aria-labelledby="preview-title">
+          <div class="panel-heading"><h2 id="preview-title">Preview</h2>
+            <div class="preview-options">
+              <label class="sr-only" for="display-mode">Caption display</label>
+              <select id="display-mode"><option value="both">Dual captions</option><option value="en">English</option><option value="zh">中文</option><option value="off">Captions off</option></select>
+              <button class="icon-button" id="attach-button" data-icon="video" title="Attach media" aria-label="Attach media"></button>
+              <input type="file" id="attach-file" accept="video/*,audio/*,.mp4,.webm,.mp3,.m4a,.wav" hidden>
+            </div>
+          </div>
+          <div class="stage" id="stage">
+            <video id="media" playsinline preload="metadata"></video>
+            <div class="stage-empty" id="stage-empty"><span class="empty-icon" data-icon="video"></span><strong>Attach a video or audio file</strong><span>Review captions against your recording.</span></div>
+            <div class="audio-backdrop" id="audio-backdrop" hidden><span data-icon="wave"></span></div>
+            <button class="stage-play" id="stage-play" data-icon="play" aria-label="Play preview" hidden></button>
+            <div class="caption-overlay" id="caption-overlay" aria-hidden="true">
+              <div id="caption-en" lang="en"></div><div id="caption-zh" lang="zh-Hans"></div>
+            </div>
+          </div>
+          <label class="sr-only" for="scrub">Playback position</label>
+          <input type="range" id="scrub" class="scrub" min="0" max="100" value="0" step="0.01" disabled>
+          <div class="transport">
+            <button class="icon-button" id="prev" data-icon="previous" aria-label="Previous cue" title="Previous cue · ↑"></button>
+            <button class="icon-button play" id="play" data-icon="play" aria-label="Play" title="Play or pause · Space"></button>
+            <button class="icon-button" id="next" data-icon="next" aria-label="Next cue" title="Next cue · ↓"></button>
+            <div class="time-readout"><strong id="current-time">00:00</strong><span> / </span><span id="total-time">00:00</span></div>
+            <button class="icon-button" id="loop" data-icon="repeat" aria-pressed="false" aria-label="Loop selected cue" title="Loop selected cue · L"></button>
+            <label class="sr-only" for="speed">Playback speed</label>
+            <select id="speed" title="Playback speed"><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+            <button class="icon-button" id="fullscreen" data-icon="fullscreen" aria-label="Fullscreen preview" title="Fullscreen preview"></button>
+          </div>
+        </section>
+
+        <section class="panel timeline-panel" aria-labelledby="timeline-title">
+          <div class="panel-heading"><h2 id="timeline-title">Timeline</h2><div class="timeline-options">
+            <span id="timeline-window" class="mono"></span>
+            <label class="sr-only" for="zoom">Timeline zoom</label>
+            <select id="zoom"><option value="15">15 sec</option><option value="30" selected>30 sec</option><option value="60">60 sec</option></select>
+          </div></div>
+          <div class="timeline-scroll" id="timeline-scroll">
+            <canvas id="timeline" aria-label="Audio waveform and cue timeline. Use the playback slider for keyboard seeking."></canvas>
+          </div>
+          <div class="timeline-footer"><span><i class="legend-dot"></i> Subtitle cues</span><span id="wave-status">Attach media for playback</span></div>
+        </section>
+      </div>
+
+      <section class="panel captions-panel" aria-labelledby="captions-title">
+        <div class="panel-heading captions-heading"><div class="captions-label"><h2 id="captions-title">Captions</h2><span class="count" id="cue-count">0</span></div>
+          <button class="button subtle follow-active" id="follow" data-icon="locate" aria-pressed="true">Follow playhead</button>
+        </div>
+        <div class="review-tools">
+          <div class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="Find dialogue, cue, or time…" aria-label="Search captions"><kbd>/</kbd></div>
+          <button class="icon-button" id="replace-button" data-icon="replace" aria-label="Find and replace" title="Find and replace"></button>
+        </div>
+        <div class="filters" aria-label="Filter captions">
+          <button class="filter active" data-filter="all">All cues</button>
+          <button class="filter" data-filter="flagged"><span class="flag-dot"></span>Needs attention <span id="flag-count"></span></button>
+          <button class="filter" data-filter="reviewed">Reviewed <span id="review-count"></span></button>
+        </div>
+        <div class="column-headings"><span>Timecode</span><span><i>EN</i> English</span><span><i>中</i> 简体中文</span><span></span></div>
+        <div id="cue-list" class="cue-list" aria-label="Subtitle cues"></div>
+        <form class="inspector" id="inspector" hidden>
+          <div class="inspector-heading">
+            <div><strong id="inspector-title">Edit cue</strong><span id="cue-flag" class="cue-flag"></span></div>
+            <div class="inspector-actions">
+              <button type="button" class="icon-button" id="split-button" data-icon="split" aria-label="Split cue" title="Split cue"></button>
+              <button type="button" class="icon-button" id="merge-button" data-icon="merge" aria-label="Merge with next cue" title="Merge with next cue"></button>
+              <button type="button" class="icon-button" id="undo" data-icon="undo" aria-label="Undo last edit" title="Undo last edit" disabled></button>
+            </div>
+          </div>
+          <div class="edit-texts">
+            <label>English <span id="en-meter"></span><textarea id="edit-en" lang="en" rows="2" required></textarea></label>
+            <label>简体中文 <span id="zh-meter"></span><textarea id="edit-zh" lang="zh-Hans" rows="2" required></textarea></label>
+          </div>
+          <div class="edit-footer">
+            <label class="time-field"><span>In</span><input id="edit-start" aria-label="Start time" inputmode="decimal" required></label>
+            <label class="time-field"><span>Out</span><input id="edit-end" aria-label="End time" inputmode="decimal" required></label>
+            <button type="button" class="icon-button" id="review" data-icon="check" aria-pressed="false" aria-label="Mark as reviewed" title="Mark as reviewed"></button>
+            <button type="submit" class="button primary" id="apply" disabled>Apply edit</button>
+          </div>
+          <p id="edit-error" role="alert" hidden></p>
+        </form>
+      </section>
+    </div>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <dialog id="import-dialog">
+    <form id="import-form">
+      <div class="dialog-heading"><h2>Open subtitle files</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+      <p>Choose two SRT or WebVTT tracks with matching timecodes.</p>
+      <label>Project name<input id="import-title" placeholder="Name your project" maxlength="160"></label>
+      <label>English track<input id="import-en" type="file" accept=".srt,.vtt" required></label>
+      <label>简体中文轨道<input id="import-zh" type="file" accept=".srt,.vtt" required></label>
+      <label>Video or audio <span class="muted">optional</span><input id="import-media" type="file" accept="video/*,audio/*,.mp4,.webm,.mp3,.m4a,.wav"></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <button class="button primary" type="submit">Open project</button>
+    </form>
+  </dialog>
+  <dialog id="export-dialog">
+    <form id="export-form">
+      <div class="dialog-heading"><h2>Export both tracks</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+      <p>Download English and Simplified Chinese as two synchronized files in one ZIP.</p>
+      <label>Format<select id="export-format"><option value="srt">SRT · 100LS and most players</option><option value="vtt">WebVTT · browsers</option></select></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <button class="button primary" type="submit" data-icon="download">Download ZIP</button>
+    </form>
+  </dialog>
+  <dialog id="replace-dialog">
+    <form id="replace-form">
+      <div class="dialog-heading"><h2>Find and replace</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+      <label>Track<select id="replace-lang"><option value="en">English</option><option value="zh">简体中文</option></select></label>
+      <label>Find<input id="replace-find" required></label>
+      <label>Replace with<input id="replace-with"></label>
+      <p id="replace-summary"></p><p class="dialog-error" role="alert" hidden></p>
+      <button class="button primary" type="submit">Replace all matches</button>
+    </form>
+  </dialog>
+  <dialog id="split-dialog">
+    <form id="split-form">
+      <div class="dialog-heading"><h2>Split cue</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+      <p>Choose a shared timecode and check the split in both languages.</p>
+      <label>Split at<input id="split-time" required></label>
+      <div class="edit-texts">
+        <label>English · before<textarea id="split-en-before" rows="2" required></textarea></label>
+        <label>中文 · before<textarea id="split-zh-before" rows="2" required></textarea></label>
+        <label>English · after<textarea id="split-en-after" rows="2" required></textarea></label>
+        <label>中文 · after<textarea id="split-zh-after" rows="2" required></textarea></label>
+      </div>
+      <p class="dialog-error" role="alert" hidden></p>
+      <button class="button primary" type="submit">Split both tracks</button>
+    </form>
+  </dialog>
+  <dialog id="help-dialog">
+    <div class="dialog-heading"><h2>Keyboard shortcuts</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+    <dl class="shortcuts"><dt>Play / pause</dt><dd><kbd>Space</kbd></dd><dt>Previous / next cue</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd><dt>Seek five seconds</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd><dt>Loop selected cue</dt><dd><kbd>L</kbd></dd><dt>Find captions</dt><dd><kbd>/</kbd></dd><dt>Apply edit</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></dd></dl>
+  </dialog>
+</body>
+</html>

@@ -80,3 +80,30 @@ model = "your-served-model-name"
 ```sh
 uv run --no-sync python -m unittest discover -s tests -v
 ```
+
+## 本地字幕工作台
+
+```sh
+uv run --no-sync subtitle studio
+```
+
+打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)，用 **Open files** 选择两份时间码相同的中英文 SRT 或 VTT，按需附上视频或音频。也可以从命令行预载：
+
+```sh
+uv run --no-sync subtitle studio \
+  --media "/path/to/video.mp4" \
+  --en "/path/to/video.en.srt" --zh "/path/to/video.zh.srt" \
+  --title "My video" --port 8765
+```
+
+点字幕或波形跳到对应时间，用 **Needs attention** 筛选阅读偏快、显示时间偏短或文字超长的条目。选中一条后可循环试听，同步改起止时间、拆句或合并下一句，也可以在一条语言轨内查找并替换术语。**Apply edit** 把修改保存在当前浏览器中，**Export** 可下载包含两份独立字幕的 ZIP。刷新时可恢复已应用的编辑，浏览器中临时选中的视频需要重新附上。命令行预载的素材可生成波形，浏览器选入的素材可直接播放和跳转。
+
+浏览器预览建议用 H.264/AAC 的 MP4。MKV 或播放器无法解码的文件可以先生成兼容副本，保持原视频时间轴：
+
+```sh
+ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
+  -vf 'scale=-2:480' -c:v libx264 -preset fast -crf 24 \
+  -c:a aac -movflags +faststart preview.mp4
+```
+
+工作台只监听本机回环地址，浏览、校稿和导出均在本机运行。从视频生成新字幕仍用 `subtitle run`。已有字幕的编辑不需要 MLX 或翻译服务。预览、波形与时间轴借鉴 [Maestra](https://help.maestra.ai/studio/subtitle-editor) 和 [Subtitle Edit](https://github.com/SubtitleEdit/subtitleedit/blob/main/docs/overview.md)，术语替换借鉴 [Premiere 的字幕搜索](https://helpx.adobe.com/premiere/desktop/add-text-images/insert-captions/find-and-replace-text-in-transcription.html)，逐句时间码和键盘导航参考 [YouTube Studio](https://support.google.com/youtube/answer/2734795)。

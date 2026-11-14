@@ -30,10 +30,14 @@ def timestamp(ms: int, fmt: str = "srt") -> str:
 
 
 def read_cues(path: Path) -> list[Cue]:
-    suffix = path.suffix.lower()
+    return parse_cues(path.read_text(encoding="utf-8-sig"), path.suffix)
+
+
+def parse_cues(text: str, suffix: str) -> list[Cue]:
+    suffix = suffix.lower()
     if suffix not in (".srt", ".vtt"):
         raise SubtitleError("Expected a UTF-8 SRT or WebVTT input")
-    text = path.read_text(encoding="utf-8-sig").strip()
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
     result = []
     for block in re.split(r"\n[ \t]*\n+", text):
         rows = block.splitlines()

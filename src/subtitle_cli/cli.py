@@ -257,6 +257,14 @@ def parser() -> argparse.ArgumentParser:
     )
     audit.add_argument("tracks", nargs="+", type=Path)
     sub.add_parser("languages", help="List all supported language codes")
+    studio = sub.add_parser("studio", help="Open the local bilingual subtitle editor")
+    studio.add_argument(
+        "--media", type=Path, help="Browser-compatible MP4, WebM or audio"
+    )
+    studio.add_argument("--en", type=Path, help="English SRT or WebVTT")
+    studio.add_argument("--zh", type=Path, help="Chinese SRT or WebVTT")
+    studio.add_argument("--title", help="Project title shown in the editor")
+    studio.add_argument("--port", type=int, default=8765)
     return root
 
 
@@ -264,7 +272,11 @@ def main() -> int:
     cli = parser()
     args = cli.parse_args()
     try:
-        if args.command == "languages":
+        if args.command == "studio":
+            from .studio_server import serve
+
+            serve(args)
+        elif args.command == "languages":
             for code, label in LANGUAGES.items():
                 print(f"{code}\t{label}")
         elif args.command == "convert":
