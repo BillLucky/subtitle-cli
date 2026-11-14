@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .core import LANGUAGES, Cue, SubtitleError, write_json
-from .layout import wrap
+from .layout import LINE_WIDTH, chinese_converter, wrap
 
 PROMPT = """You are a professional subtitle translator. Translate into {target} from {source}.
 The input is a dialogue transcript, possibly with errors or incomplete sentences.
@@ -157,6 +157,45 @@ def parse_response(content: str, ids: list[int]) -> list[str]:
         ) from None
 
 
+def shorten(settings: dict, target: str, payload: dict, draft: str) -> str | None:
+    system = (
+        f"You are a {LANGUAGES[target]} subtitle editor. Rephrase the draft in short, natural words. "
+        "Use one or two lines of up to 42 display columns each. Keep all essential meaning. "
+        "A fragment from a longer sentence may stay a fragment. "
+        'Return JSON with the key "text", containing only the rewritten subtitle.'
+    )
+    user = json.dumps(
+        {
+            "preceding_source": payload["preceding"][-1:],
+            "original": payload["cues"][0]["text"],
+            "following_source": payload["following"][:1],
+            "initial_translation": draft,
+        },
+        ensure_ascii=False,
+    )
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    refinement = dict(settings)
+    for attempt in range(2):
+        if attempt and "qwen_thinking" in refinement:
+            refinement["qwen_thinking"] = True
+        try:
+            content = request(refinement, messages, 8192 if attempt else 600)
+            text = json.loads(content)["text"]
+            if not isinstance(text, str) or not text.strip() or "-->" in text:
+                continue
+            formatted = wrap(
+                chinese_converter().convert(text) if target == "zh" else text, target
+            )
+            if formatted:
+                return formatted
+        except (TranslationResponseError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
 def translate(
     cues: list[Cue],
     source: str,
@@ -209,28 +248,39 @@ def translate(
             ]
 
         correction = ""
+        drafts = {}
         for attempt in range(3):
             try:
                 messages = [
                     {"role": "system", "content": prompt + correction},
                     {
                         "role": "user",
-                        "content": json.dumps(payload, ensure_ascii=False),
+                        "content": json.dumps(
+                            {**payload, "oversize_drafts_to_shorten": drafts}
+                            if drafts
+                            else payload,
+                            ensure_ascii=False,
+                        ),
                     },
                 ]
                 content = request(settings, messages, max(640, len(ids) * 105))
                 texts = parse_response(content, ids)
                 if target == "zh":
-                    from .layout import chinese_converter
-
                     texts = [chinese_converter().convert(text) for text in texts]
                 wrapped = [wrap(text, target) for text in texts]
-                too_long = [
-                    cue_id for cue_id, text in zip(ids, wrapped) if text is None
-                ]
-                if too_long:
+                drafts = {
+                    cue_id: draft
+                    for cue_id, draft, formatted in zip(
+                        ids, texts, wrapped, strict=True
+                    )
+                    if formatted is None
+                }
+                if drafts:
                     raise TranslationResponseError(
-                        f"Reduce subtitle length for IDs {too_long}, retaining all essential facts"
+                        f"Shorten the oversize drafts for IDs {list(drafts)}. "
+                        f"Aim for at most {LINE_WIDTH * 2 - 12} display columns total. "
+                        "Use short natural words, remove filler and keep all substantive facts. "
+                        "Return every requested ID"
                     )
                 write_json(saved, wrapped)
                 return [
@@ -245,6 +295,15 @@ def translate(
                 correction = f"\nCorrect the previous attempt: {exc}."
                 if attempt == 2:
                     if end - start == 1:
+                        if drafts:
+                            formatted = shorten(
+                                settings, target, payload, drafts[ids[0]]
+                            )
+                            if formatted:
+                                write_json(saved, [formatted])
+                                return [
+                                    Cue(cues[start].start, cues[start].end, formatted)
+                                ]
                         raise SubtitleError(
                             f"Translation failed for cue {ids[0]}: {exc}"
                         ) from None

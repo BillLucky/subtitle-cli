@@ -61,6 +61,28 @@ class SubtitleTests(unittest.TestCase):
         reordered = '{"translations":[{"id":2,"text":"二"},{"id":1,"text":"一"}]}'
         self.assertEqual(parse_response(reordered, [1, 2]), ["一", "二"])
 
+    def test_long_translation_gets_rewritten_without_moving_cue(self):
+        cues = [Cue(120, 4100, "Advertising went up, and there is still no profit.")]
+        settings = {"base_url": "http://localhost/v1", "model": "example"}
+        long = json.dumps({"translations": [{"id": 1, "text": "publicité " * 14}]})
+        short = json.dumps(
+            {"text": "La publicité coûte plus cher. Toujours aucun bénéfice."}
+        )
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch(
+                "subtitle_cli.translate.request", side_effect=[long, long, long, short]
+            ) as request,
+        ):
+            result = translate(
+                cues, "en", "fr", settings, Path(directory), progress=lambda _: None
+            )
+            self.assertEqual((result[0].start, result[0].end), (120, 4100))
+            self.assertFalse(quality(result)["layout"])
+            retry_payload = json.loads(request.call_args_list[1].args[1][-1]["content"])
+            self.assertIn("1", retry_payload["oversize_drafts_to_shorten"])
+            self.assertEqual(request.call_count, 4)
+
     def test_translation_cache_does_not_change_timing(self):
         cues = [Cue(420, 1950, "No profit yet.")]
         settings = {"base_url": "http://localhost/v1", "model": "example"}
