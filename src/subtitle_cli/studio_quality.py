@@ -11,6 +11,7 @@ MAX_CUES = 50_000
 MAX_TIME = 2**53 - 1
 MAX_LINES = 2
 TRACKS = {"en": "English", "zh": "Chinese"}
+ProfileSelection = str | dict
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class DeliveryProfile:
     min_duration: int
     max_duration: int
     reading_speed: dict[str, int]
+    min_gap: int = 0
 
 
 PROFILES = {
@@ -39,10 +41,64 @@ PROFILES = {
 }
 
 
-def delivery_profile(name: str) -> DeliveryProfile:
-    if not isinstance(name, str) or name not in PROFILES:
-        raise SubtitleError("Choose the Standard or Studio delivery profile.")
-    return PROFILES[name]
+def _track_limits(profile: dict, field: str, label: str) -> dict[str, int]:
+    values = profile.get(field)
+    if not isinstance(values, dict):
+        raise SubtitleError(f"Enter English and Chinese {label} limits.")
+    limits = {}
+    for lang, language in TRACKS.items():
+        limit = values.get(lang)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise SubtitleError(f"{language} {label} must be an integer from 1 to 200.")
+        limits[lang] = limit
+    return limits
+
+
+def normalize_delivery_profile(profile: ProfileSelection) -> ProfileSelection:
+    """Validate a built-in selection or return a portable customer profile."""
+    if isinstance(profile, str) and profile in PROFILES:
+        return profile
+    if not isinstance(profile, dict):
+        raise SubtitleError(
+            "Choose the Standard, Studio, or a customer delivery profile."
+        )
+
+    name = profile.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if not 1 <= len(name) <= 80 or not name.isprintable():
+        raise SubtitleError("Enter a profile name with 1 to 80 printable characters.")
+
+    minimum = profile.get("min_duration")
+    maximum = profile.get("max_duration")
+    if (
+        type(minimum) is not int
+        or type(maximum) is not int
+        or not 1 <= minimum <= maximum <= 3_600_000
+    ):
+        raise SubtitleError(
+            "Cue durations must be ordered whole milliseconds from 1 to 3,600,000."
+        )
+
+    gap = profile.get("min_gap")
+    if type(gap) is not int or not 0 <= gap <= 60_000:
+        raise SubtitleError("Minimum gap must be an integer from 0 to 60,000 ms.")
+
+    return {
+        "name": name,
+        "columns": _track_limits(profile, "columns", "line width"),
+        "reading_speed": _track_limits(profile, "reading_speed", "reading speed"),
+        "min_duration": minimum,
+        "max_duration": maximum,
+        "min_gap": gap,
+    }
+
+
+def delivery_profile(profile: ProfileSelection) -> DeliveryProfile:
+    normalized = normalize_delivery_profile(profile)
+    if isinstance(normalized, str):
+        return PROFILES[normalized]
+    normalized.pop("name")
+    return DeliveryProfile(**normalized)
 
 
 def check_row(row: dict) -> None:
@@ -69,7 +125,7 @@ def invalid_text(lines: list[str]) -> bool:
 
 
 def audit(
-    rows: list[dict], profile: str = "general", duration: int | None = None
+    rows: list[dict], profile: ProfileSelection = "general", duration: int | None = None
 ) -> dict:
     limits = delivery_profile(profile)
     check_rows(rows)
@@ -80,7 +136,7 @@ def audit(
 
     report = []
     previous_end = 0
-    strict = profile == "studio"
+    strict = profile != "general"
     for index, row in enumerate(rows):
         start, end = row["start"], row["end"]
         cue_duration = end - start
@@ -98,6 +154,17 @@ def audit(
                 {
                     "code": "overlap",
                     "message": "The cue overlaps an earlier cue or is out of order.",
+                    "blocking": True,
+                }
+            )
+        elif previous_end and start - previous_end < limits.min_gap:
+            gap = start - previous_end
+            issues.append(
+                {
+                    "code": "short_gap",
+                    "actual": gap,
+                    "minimum": limits.min_gap,
+                    "message": f"The gap before this cue is {gap} ms. Expected at least {limits.min_gap} ms.",
                     "blocking": True,
                 }
             )
@@ -188,15 +255,18 @@ def audit(
         if start >= 0 and end > start:
             previous_end = max(previous_end, end)
 
-    return {
-        "profile": profile,
-        "limits": {"lines": MAX_LINES, **asdict(limits)},
-        "cues": report,
-    }
+    metrics = {"lines": MAX_LINES, **asdict(limits)}
+    if isinstance(profile, str):
+        name = profile
+        # Keep the built-in report format stable for existing consumers.
+        metrics.pop("min_gap")
+    else:
+        name = profile["name"].strip()
+    return {"profile": name, "limits": metrics, "cues": report}
 
 
 def require_delivery(
-    rows: list[dict], profile: str, duration: int | None = None
+    rows: list[dict], profile: ProfileSelection, duration: int | None = None
 ) -> None:
     report = audit(rows, profile, duration)
     blocked = [
@@ -214,7 +284,7 @@ def require_delivery(
         )
 
 
-def reflow(row: dict, profile: str = "general") -> dict:
+def reflow(row: dict, profile: ProfileSelection = "general") -> dict:
     limits = delivery_profile(profile)
     check_row(row)
     if row["start"] < 0 or row["end"] <= row["start"]:
@@ -243,7 +313,7 @@ def reflow(row: dict, profile: str = "general") -> dict:
 
 
 def plan_reflow(
-    rows: list[dict], profile: str = "general", duration: int | None = None
+    rows: list[dict], profile: ProfileSelection = "general", duration: int | None = None
 ) -> dict:
     """Find layout fixes that keep the existing text and time range."""
     report = audit(rows, profile, duration)

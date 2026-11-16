@@ -261,6 +261,11 @@ def parser() -> argparse.ArgumentParser:
     studio.add_argument(
         "--media", type=Path, help="Browser-compatible MP4, WebM or audio"
     )
+    studio.add_argument(
+        "--alignment",
+        type=Path,
+        help="Optional Local ASR transcript.json for word timing",
+    )
     studio.add_argument("--en", type=Path, help="English SRT or WebVTT")
     studio.add_argument("--zh", type=Path, help="Chinese SRT or WebVTT")
     studio.add_argument("--title", help="Project title shown in the editor")

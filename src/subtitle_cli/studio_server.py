@@ -9,6 +9,7 @@ import subprocess
 import threading
 import zipfile
 from array import array
+from bisect import bisect_left
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -27,6 +28,14 @@ from .studio_split import suggest_split
 
 ASSETS = Path(__file__).with_name("studio")
 MAX_REQUEST = 16 * 1024 * 1024
+STATIC_FILES = {
+    "/app.js",
+    "/style.css",
+    "/profiles.js",
+    "/timing.js",
+    "/review.js",
+    "/project-store.js",
+}
 
 
 def pair(english: list[Cue], chinese: list[Cue]) -> list[dict]:
@@ -117,6 +126,27 @@ def peaks(path: Path) -> list[float]:
     return result
 
 
+def read_alignment(path: Path) -> list[dict]:
+    """Read local ASR token timings in the recorded media timebase."""
+    path = path.expanduser()
+    if path.stat().st_size > MAX_REQUEST * 4:
+        raise SubtitleError("The alignment file exceeds 64 MiB.")
+    try:
+        transcript = json.loads(path.read_text(encoding="utf-8"))
+        words = []
+        for part in transcript["parts"]:
+            offset = part["start"]
+            for word in part["words"]:
+                start = round(1000 * (offset + word["start"]))
+                end = round(1000 * (offset + word["end"]))
+                text = word["text"].strip()
+                if 0 <= start < end and text:
+                    words.append({"start": start, "end": end, "text": text})
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        raise SubtitleError("Select the transcript.json from Local ASR.") from None
+    return sorted(words, key=lambda word: word["start"])
+
+
 def serve(args) -> None:
     if bool(args.en) != bool(args.zh):
         raise SubtitleError(
@@ -137,8 +167,14 @@ def serve(args) -> None:
     )
     initial = project(title, rows, "/media" if media else "")
     initial["mediaName"] = media.name if media else ""
+    alignment = read_alignment(args.alignment) if args.alignment else []
+    word_starts = [word["start"] for word in alignment]
+    longest_word = max((word["end"] - word["start"] for word in alignment), default=0)
+    initial["hasAlignment"] = bool(alignment)
     waveform = None
     waveform_lock = threading.Lock()
+    timing = None
+    timing_lock = threading.Lock()
     host = f"127.0.0.1:{args.port}"
     origin = f"http://{host}"
 
@@ -190,7 +226,7 @@ def serve(args) -> None:
                     self.send_json({"rate": 8, "peaks": waveform})
                 elif path == "/media" and media:
                     self.stream_media(media)
-                elif path in {"/", "/app.js", "/style.css"}:
+                elif path == "/" or path in STATIC_FILES:
                     file = ASSETS / ("index.html" if path == "/" else path[1:])
                     self.send_bytes(
                         200, file.read_bytes(), mimetypes.guess_type(file.name)[0]
@@ -237,6 +273,62 @@ def serve(args) -> None:
                         "application/zip",
                         f'attachment; filename="{name}-subtitles.zip"',
                     )
+                elif self.path == "/api/profile":
+                    from .studio_quality import normalize_delivery_profile
+
+                    self.send_json(normalize_delivery_profile(payload["profile"]))
+                elif self.path == "/api/timing":
+                    nonlocal timing
+                    from .studio_timing import inspect_timing
+
+                    if media is None:
+                        raise SubtitleError(
+                            "Launch Studio with --media to analyze frames."
+                        )
+                    with timing_lock:
+                        if timing is None:
+                            timing = inspect_timing(media)
+                    self.send_json(timing)
+                elif self.path == "/api/words":
+                    start, end = payload["start"], payload["end"]
+                    if not (
+                        type(start) is int
+                        and type(end) is int
+                        and 0 <= start < end <= start + 60_000
+                    ):
+                        raise SubtitleError(
+                            "Select a valid alignment window of up to 60 seconds."
+                        )
+                    first = bisect_left(word_starts, start - longest_word)
+                    last = bisect_left(word_starts, end, first)
+                    matching_words = [
+                        word for word in alignment[first:last] if word["end"] > start
+                    ]
+                    self.send_json({"words": matching_words[:400]})
+                elif self.path == "/api/review":
+                    from .studio_handoff import (
+                        append_revision,
+                        compare_revision,
+                        normalize_project,
+                    )
+
+                    draft = payload["project"]
+                    action = payload.get("action", "normalize")
+                    if action in {"normalize", "import"}:
+                        result = normalize_project(
+                            draft, require_format=action == "import"
+                        )
+                    elif action == "record":
+                        result = append_revision(draft, payload["revision"])
+                        if payload["revision"]["status"] == "approved":
+                            require_delivery(
+                                result["cues"], result["profile"], draft.get("duration")
+                            )
+                    elif action == "compare":
+                        result = compare_revision(draft, payload["revision_id"])
+                    else:
+                        raise SubtitleError("Unknown review action.")
+                    self.send_json(result)
                 elif self.path == "/api/quality":
                     self.send_json(
                         audit(

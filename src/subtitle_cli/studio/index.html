@@ -17,6 +17,7 @@
     <span id="save-status" class="save-status" role="status"></span>
     <div class="top-actions">
       <button class="button subtle" id="import-button" data-icon="folder">Open files</button>
+      <button class="button subtle" id="review-button" disabled>Review</button>
       <button class="button subtle" id="quality-button" disabled>Quality check</button>
       <button class="button primary" id="export-button" data-icon="download" disabled>Export</button>
     </div>
@@ -65,6 +66,7 @@
 
         <section class="panel timeline-panel" aria-labelledby="timeline-title">
           <div class="panel-heading"><h2 id="timeline-title">Timeline</h2><div class="timeline-options">
+            <button type="button" class="button subtle" id="timing-toggle" aria-expanded="false" aria-controls="timing-tools">Timing tools</button>
             <span id="timeline-window" class="mono"></span>
             <label class="sr-only" for="zoom">Timeline zoom</label>
             <select id="zoom"><option value="5">5 sec</option><option value="15">15 sec</option><option value="30" selected>30 sec</option><option value="60">60 sec</option></select>
@@ -73,6 +75,29 @@
             <canvas id="timeline" aria-label="Audio waveform and cue timeline. Use the playback slider for keyboard seeking."></canvas>
           </div>
           <div class="timeline-footer"><span><i class="legend-dot"></i> Subtitle cues</span><span id="wave-status">Attach media for playback</span></div>
+          <div id="timing-tools" class="timing-tools" hidden>
+            <div class="timing-toolbar">
+              <button class="button subtle" type="button" id="analyze-timing">Analyze frames &amp; cuts</button>
+              <label>Drag snap <select id="timing-snap"><option value="off">Off</option><option value="frame">Frames</option><option value="shot">Shot cuts</option><option value="word" disabled>Word starts</option></select></label>
+            </div>
+            <p id="timing-status" class="muted" role="status"></p>
+            <div class="timing-toolbar">
+              <div class="timing-group" role="group" aria-label="Move by frame">
+                <button class="button subtle" type="button" id="frame-prev" disabled aria-label="Previous frame">− 1 frame</button>
+                <button class="button subtle" type="button" id="frame-next" disabled aria-label="Next frame">+ 1 frame</button>
+              </div>
+              <div class="timing-group" role="group" aria-label="Jump to shot cut">
+                <button class="button subtle" type="button" id="cut-prev" disabled>Previous cut</button>
+                <button class="button subtle" type="button" id="cut-next" disabled>Next cut</button>
+              </div>
+            </div>
+            <div class="timing-toolbar">
+              <button class="button subtle" type="button" id="timing-in" disabled>Set In at playhead</button>
+              <button class="button subtle" type="button" id="timing-out" disabled>Set Out at playhead</button>
+              <span id="timing-clock" class="mono"></span>
+            </div>
+            <div id="word-timing" class="word-timing" aria-label="Aligned words" hidden></div>
+          </div>
         </section>
       </div>
 
@@ -126,6 +151,12 @@
       <div class="dialog-heading"><h2>Open subtitle files</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
       <p>Choose two SRT or WebVTT tracks with matching timecodes.</p>
       <label>Project name<input id="import-title" placeholder="Name your project" maxlength="160"></label>
+      <div class="project-import">
+        <label>Review project file<input id="review-import" type="file" accept=".json,application/json"></label>
+        <label id="review-use-video-label" class="inline-check" hidden><input type="checkbox" id="review-use-video"> Use the video opened in this Studio session</label>
+        <button class="button subtle" type="button" id="review-open">Open project copy</button>
+        <p id="review-import-status" class="dialog-error" role="status" hidden></p>
+      </div>
       <label>English track<input id="import-en" type="file" accept=".srt,.vtt" required></label>
       <label>简体中文轨道<input id="import-zh" type="file" accept=".srt,.vtt" required></label>
       <label>Video or audio <span class="muted">optional</span><input id="import-media" type="file" accept="video/*,audio/*,.mp4,.webm,.mp3,.m4a,.wav"></label>
@@ -141,6 +172,7 @@
         <option value="general">Standard · Layout check</option>
         <option value="studio">Studio · Layout, timing, and reading speed</option>
       </select></label>
+      <button class="button subtle profile-opener" type="button" data-profile-editor="export">Manage delivery profiles</button>
       <p id="export-check" class="check-status" role="status"></p>
       <label>Format<select id="export-format"><option value="srt">SRT · 100LS and most players</option><option value="vtt">WebVTT · browsers</option></select></label>
       <p class="dialog-error" role="alert" hidden></p>
@@ -156,6 +188,7 @@
       <label>Delivery profile<select id="quality-profile"><option value="general">Standard</option><option value="studio">Studio</option></select></label>
       <label>Show<select id="quality-filter"><option value="all">All issues</option><option value="blocking">Export blockers</option><option value="layout">Line length and count</option><option value="reading_speed">Reading speed</option><option value="timing">Timing</option></select></label>
     </div>
+    <button class="button subtle profile-opener" type="button" data-profile-editor="quality">Manage delivery profiles</button>
     <p id="quality-limits" class="mono"></p>
     <p id="quality-summary" role="status"></p>
     <div id="quality-list" class="quality-list" aria-label="Cues that need attention"></div>
@@ -164,6 +197,65 @@
       <button class="button subtle" type="button" id="quality-reflow" disabled>Reflow layouts…</button>
       <button class="button primary" type="button" id="quality-next" disabled>Jump to next issue</button>
     </div>
+  </dialog>
+  <dialog id="profile-dialog" class="workflow-dialog" aria-labelledby="profile-title">
+    <form id="profile-form">
+      <div class="dialog-heading"><h2 id="profile-title">Delivery profiles</h2><button class="icon-button" type="button" data-close data-icon="close" aria-label="Close"></button></div>
+      <div class="profile-library">
+        <label>Edit profile<select id="profile-library"></select></label>
+        <button class="button subtle" type="button" id="profile-download">Download profile</button>
+      </div>
+      <label>Profile name<input id="profile-name" required maxlength="80" placeholder="Client or delivery name"></label>
+      <fieldset class="spec-fields">
+        <legend>Track limits</legend>
+        <label>English columns per line<input id="profile-en-cols" type="number" min="1" max="200" value="42" required></label>
+        <label>Chinese columns per line<input id="profile-zh-cols" type="number" min="1" max="200" value="32" required></label>
+        <label>English columns per second<input id="profile-en-speed" type="number" min="1" max="200" value="20" required></label>
+        <label>Chinese columns per second<input id="profile-zh-speed" type="number" min="1" max="200" value="18" required></label>
+      </fieldset>
+      <fieldset class="spec-fields timing-spec">
+        <legend>Timing limits (ms)</legend>
+        <label>Minimum duration<input id="profile-min" type="number" min="1" max="3600000" value="1000" required></label>
+        <label>Maximum duration<input id="profile-max" type="number" min="1" max="3600000" value="6000" required></label>
+        <label>Minimum gap<input id="profile-gap" type="number" min="0" max="60000" value="0" required></label>
+      </fieldset>
+      <label>Import profile JSON<input id="profile-import" type="file" accept=".json,application/json"></label>
+      <p class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button subtle" id="profile-back">Back</button><button type="submit" class="button primary">Save &amp; use profile</button></div>
+    </form>
+  </dialog>
+  <dialog id="review-dialog" class="workflow-dialog review-dialog" aria-labelledby="review-title">
+    <div class="dialog-heading"><h2 id="review-title">Review handoff</h2><button class="icon-button" type="button" data-close data-icon="close" aria-label="Close"></button></div>
+    <p id="review-status" role="status"></p>
+    <div class="review-identity">
+      <label>Your name<input id="review-author" maxlength="80" placeholder="Editor or reviewer name"></label>
+      <label>Role<select id="review-role"><option value="editor">Editor</option><option value="reviewer">Reviewer</option></select></label>
+    </div>
+      <div class="review-pane">
+        <section aria-labelledby="review-comments-heading">
+          <h3 id="review-comments-heading">Cue comments</h3>
+          <label id="review-comment-label" for="review-comment">Comment on selected cue</label>
+          <textarea id="review-comment" rows="2" maxlength="2000" placeholder="What needs attention?"></textarea>
+          <button class="button subtle" type="button" id="review-add-comment">Add comment</button>
+          <div id="review-comments" class="review-scroll" aria-label="Project comments"></div>
+        </section>
+        <section aria-labelledby="review-revisions-heading">
+          <h3 id="review-revisions-heading">Versions</h3>
+          <label for="review-note">Version note</label>
+          <textarea id="review-note" rows="2" maxlength="2000" placeholder="What changed?"></textarea>
+          <div class="revision-actions">
+            <button class="button subtle" type="button" id="review-submit">Submit for review</button>
+            <button class="button subtle" type="button" id="review-changes" hidden>Request changes</button>
+            <button class="button primary" type="button" id="review-approve" hidden>Approve version</button>
+          </div>
+          <div id="review-revisions" class="review-scroll" aria-label="Version history"></div>
+        </section>
+      </div>
+      <div id="review-compare" class="review-compare" hidden></div>
+      <p id="review-error" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="button primary" type="button" id="review-download" data-icon="download">Download project file</button>
+      </div>
   </dialog>
   <dialog id="replace-dialog">
     <form id="replace-form">
@@ -215,7 +307,7 @@
   </dialog>
   <dialog id="help-dialog">
     <div class="dialog-heading"><h2>Keyboard shortcuts</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
-    <dl class="shortcuts"><dt>Play / pause</dt><dd><kbd>Space</kbd></dd><dt>Previous / next cue</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd><dt>Seek five seconds</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd><dt>Loop selected cue</dt><dd><kbd>L</kbd></dd><dt>Next cue with an issue</dt><dd><kbd>N</kbd></dd><dt>Find captions</dt><dd><kbd>/</kbd></dd><dt>Apply edit</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></dd></dl>
+    <dl class="shortcuts"><dt>Play / pause</dt><dd><kbd>Space</kbd></dd><dt>Previous / next cue</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd><dt>Seek five seconds</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd><dt>Loop selected cue</dt><dd><kbd>L</kbd></dd><dt>Next cue with an issue</dt><dd><kbd>N</kbd></dd><dt>Previous / next analyzed frame</dt><dd><kbd>,</kbd> <kbd>.</kbd></dd><dt>Find captions</dt><dd><kbd>/</kbd></dd><dt>Apply edit</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></dd></dl>
   </dialog>
 </body>
 </html>

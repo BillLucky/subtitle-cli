@@ -61,6 +61,14 @@ Standard blocks invalid timing and layout violations at export. It reports readi
 
 **Reflow** rearranges line breaks in the selected cue. **Reflow layouts…** plans the same fix across the file and previews it before applying. Cues that need more room remain available for review. **Split** suggests paired text boundaries with a shared timecode. Listen and adjust the suggested cut before applying. A merge proceeds only when the resulting text and timing fit the applicable limits. These edits share the same undo history.
 
+## Work with an editor and a reviewer
+
+- Open **Manage delivery profiles** from Quality check or Export. Set per-track column and reading-speed limits, duration bounds, and the minimum gap in milliseconds. Save a named profile for reuse or exchange it as JSON. Customer profiles block export on any failed limit.
+- Open **Timing tools** on the timeline. When Studio starts with `--media`, analyze the video to step by its presentation frames and jump to candidate shot cuts. Choose a snap mode and drag a cue edge, or set In or Out from the playhead and apply the edit. Use `,` and `.` to step between analyzed frames. Check candidate cuts against the picture and dialogue.
+- Add `--alignment /path/to/transcript.json` when launching Studio with the corresponding video to show selectable word timings from Local ASR. The transcript is normally in the export directory under `.state/asr/<job>/transcript.json`.
+- In **Review**, the editor records a version and downloads its project JSON. A teammate opens it through **Open files → Open project copy**, attaches the same video, and records comments, a change request, or approval under a different reviewer name. The file carries captions, glossary, the selected profile, cue comments, and version history. Compare versions to see changes on both tracks.
+- Approval requires a submitted version, resolved comments, and a passing delivery check. Edits to text, timing, glossary, or profile put the working copy back in Draft. The handoff is file-based. Names record review actions and are entered locally. Keep the media alongside your project file for teammates to attach separately.
+
 ## Generate a new pair
 
 Speech recognition uses MLX on Apple Silicon. Install FFmpeg, then install the MLX dependencies:

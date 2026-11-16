@@ -1,3 +1,8 @@
+import { readProjectRecord, writeProjectRecord } from "./project-store.js";
+import { customerProfiles } from "./profiles.js";
+import { reviewPanel } from "./review.js";
+import { timingTools } from "./timing.js";
+
 const $ = (id) => document.getElementById(id);
 const media = $("media");
 const list = $("cue-list");
@@ -27,6 +32,8 @@ function icon(name) {
 document.querySelectorAll("[data-icon]").forEach((node) => node.insertAdjacentHTML("afterbegin", icon(node.dataset.icon)));
 
 let project = { id: "", title: "", cues: [] };
+let reviewState = { comments: [], revisions: [] };
+let launchMedia;
 let cues = [];
 let reviewed = new Set();
 let flags = [];
@@ -56,7 +63,7 @@ let mediaRevision = 0;
 let objectUrl = "";
 let toastTimer;
 
-const storageKey = () => "subtitle-studio:" + project.id;
+const storageKey = () => "subtitle-studio:" + (project.storageSlot || project.id);
 let launchKey = "";
 const formatTime = (ms, precise = false) => {
   ms = Math.max(0, Math.floor(ms || 0));
@@ -208,6 +215,8 @@ function populateInspector() {
   $("review").title = checked ? "Clear reviewed mark" : "Mark as reviewed";
   $("review").setAttribute("aria-label", $("review").title);
   updateMeters();
+  timing.refresh();
+  timing.refreshWords();
 }
 function updateMeters() {
   for (const lang of ["en", "zh"]) {
@@ -284,6 +293,7 @@ function updateMedia(src, name, kind) {
       if (revision === mediaRevision) $("wave-status").textContent = "Waveform unavailable";
     });
   }
+  timing.setSource(src, project.hasAlignment);
   updateMetadata();
   drawTimeline();
 }
@@ -293,13 +303,15 @@ function attach(file) {
 }
 function openProject(payload) {
   project = payload;
-  qualityProfile = "general";
+  qualityProfile = typeof payload.profile === "object"
+    ? profiles.register(payload.profile) : profiles.value(payload.profile);
+  reviewState = { comments: payload.comments || [], revisions: payload.revisions || [] };
   reviewFilter = undefined;
   $("review-next").hidden = true;
   cues = payload.cues.slice();
   undo = [];
-  glossary = [];
-  reviewed = new Set();
+  glossary = payload.glossary || [];
+  reviewed = new Set(payload.reviewed || []);
   $("save-status").textContent = "";
   try {
     const previous = JSON.parse(localStorage.getItem(storageKey()));
@@ -308,7 +320,8 @@ function openProject(payload) {
       reviewed = new Set(previous.reviewed);
       undo = Array.isArray(previous.undo) ? previous.undo : [];
       glossary = Array.isArray(previous.glossary) ? previous.glossary : [];
-      qualityProfile = previous.qualityProfile === "studio" ? "studio" : "general";
+      if (profiles.includes(previous.qualityProfile)) qualityProfile = previous.qualityProfile;
+      if (previous.reviewState) reviewState = previous.reviewState;
       $("save-status").textContent = "Local draft restored";
     }
   } catch {
@@ -324,6 +337,18 @@ function openProject(payload) {
   $("project-title").textContent = payload.title || "Subtitle Studio";
   $("export-button").disabled = !cues.length;
   $("quality-button").disabled = !cues.length;
+  $("review-button").disabled = true;
+  const currentKey = storageKey();
+  if (cues.length) {
+    readProjectRecord(currentKey).then((savedReview) => {
+      if (project !== payload) return;
+      if (savedReview) reviewState = savedReview;
+      $("review-button").disabled = false;
+    }).catch(() => {
+      if (project === payload) $("review-button").disabled = false;
+    });
+  }
+  profiles.refresh();
   invalidateQuality();
   $("loop").setAttribute("aria-pressed", "false");
   updateMedia(payload.media, payload.mediaName, /\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(payload.mediaName || "") ? "audio" : "video");
@@ -372,6 +397,7 @@ function refreshPlayback() {
     }
   }
   if (captionsChanged) updatePreviewNote();
+  if (!$("timing-tools").hidden) timing.refresh();
   drawTimeline();
 }
 function updatePreviewNote() {
@@ -453,6 +479,7 @@ function drawTimeline() {
       }
     }
   }
+  timing.draw(ctx, tileStart, right, offset);
   const x = offset(at);
   ctx.fillStyle = "#e7fff5";
   ctx.fillRect(Math.max(0, x - .5), 19, 1, h - 19);
@@ -590,7 +617,7 @@ $("merge-button").onclick = async () => {
   button.disabled = true;
   try {
     const fitted = await reflowCue(merged, profile);
-    const report = await (await post("/api/quality", { profile, cues: [fitted] })).json();
+    const report = await (await post("/api/quality", { profile: profiles.value(profile), cues: [fitted] })).json();
     if (selected !== index || dirty || cues[index] !== first || cues[index + 1] !== second) return;
     const problems = report.cues[0].issues;
     const failed = problems.find((issue) => issue.blocking || issue.code === "long_duration");
@@ -612,7 +639,7 @@ $("merge-button").onclick = async () => {
 };
 
 async function reflowCue(cue, profile = qualityProfile) {
-  const response = await post("/api/reflow", { profile, cue });
+  const response = await post("/api/reflow", { profile: profiles.value(profile), cue });
   return (await response.json()).cue;
 }
 
@@ -668,7 +695,7 @@ $("split-button").onclick = async () => {
   $("split-form").querySelector(".dialog-error").hidden = true;
   $("split-dialog").showModal();
   try {
-    const split = await (await post("/api/split", { cue, profile: qualityProfile, preferred_ms: preferred })).json();
+    const split = await (await post("/api/split", { cue, profile: profiles.value(qualityProfile), preferred_ms: preferred })).json();
     if (!$("split-dialog").open || request !== splitRequest) return;
     if (fields.every((field, index) => field.value === initial[index])) {
       $("split-time").value = formatTime(split.after.start, true);
@@ -765,14 +792,11 @@ canvas.addEventListener("pointermove", (event) => {
   canvas.classList.toggle("resize-cue", Boolean(timingDrag || timingEdge(point)));
   if (timingDrag?.pointer !== event.pointerId) return;
   const { index, cue, boundary } = timingDrag;
-  const position = Math.round(point.time);
-  if (boundary === "start") {
-    cue.start = Math.max(cues[index - 1]?.end || 0, Math.min(cue.end - 1, position));
-  } else {
-    const latest = Math.min(cues[index + 1]?.start ?? Infinity,
-      Number.isFinite(media.duration) ? duration() : Infinity);
-    cue.end = Math.max(cue.start + 1, Math.min(latest, position));
-  }
+  const minimum = boundary === "start" ? cues[index - 1]?.end ?? 0 : cue.start + 1;
+  const maximum = boundary === "start" ? cue.end - 1 :
+    Math.min(cues[index + 1]?.start ?? Infinity, mediaDuration() ?? Infinity);
+  const snapped = timing.snap(Math.round(point.time), minimum, maximum, point.tolerance);
+  cue[boundary] = Math.max(minimum, Math.min(maximum, snapped));
   $("edit-" + boundary).value = formatTime(cue[boundary], true);
   drawTimeline();
 });
@@ -822,6 +846,7 @@ $("attach-file").onchange = () => { attach($("attach-file").files[0]); $("attach
 $("import-button").onclick = () => { if (ensureDraft()) $("import-dialog").showModal(); };
 $("export-button").onclick = () => {
   if (!ensureDraft()) return;
+  profiles.refresh();
   $("export-profile").value = qualityProfile;
   $("export-form").querySelector(".dialog-error").hidden = true;
   $("export-dialog").showModal();
@@ -861,7 +886,7 @@ $("export-form").onsubmit = (event) => submit(event, async () => {
   const response = await post("/api/export", {
     title: project.title,
     format: $("export-format").value,
-    profile: qualityProfile,
+    profile: profiles.value(qualityProfile),
     cues,
     duration: mediaDuration(),
   });
@@ -892,7 +917,7 @@ function invalidateQuality() {
 function loadQuality() {
   const key = [qualityRevision, qualityProfile, mediaDuration()].join(":");
   if (qualityRequest?.key === key) return qualityRequest.promise;
-  const payload = { profile: qualityProfile, cues, duration: mediaDuration() };
+  const payload = { profile: profiles.value(qualityProfile), cues, duration: mediaDuration() };
   const promise = post("/api/quality", payload).then((response) => response.json()).catch((error) => {
     if (qualityRequest?.key === key) qualityRequest = undefined;
     throw error;
@@ -909,6 +934,7 @@ function qualityIssue(issue, row, limits) {
     case "line_width": return label + " · " + track.width + " cols, max " + limits.columns[issue.lang];
     case "reading_speed": return label + " · " + Number(track.speed).toFixed(1) + " cols/s, max " + limits.reading_speed[issue.lang];
     case "short_duration": return "Duration · " + (row.duration / 1000).toFixed(2) + " s, min " + limits.min_duration / 1000 + " s";
+    case "short_gap": return "Gap · " + issue.actual + " ms, min " + issue.minimum + " ms";
     case "long_duration": return "Duration · " + (row.duration / 1000).toFixed(2) + " s, max " + limits.max_duration / 1000 + " s";
     default: return issue.message;
   }
@@ -1026,7 +1052,8 @@ async function updateQualityDialog() {
     $("quality-limits").textContent =
       "2 lines · EN " + limits.columns.en + " cols / " + limits.reading_speed.en +
       " cols/s · 中文 " + limits.columns.zh + " cols / " + limits.reading_speed.zh +
-      " cols/s · " + limits.min_duration / 1000 + "–" + limits.max_duration / 1000 + " s";
+      " cols/s · " + limits.min_duration / 1000 + "–" + limits.max_duration / 1000 + " s" +
+      (limits.min_gap ? " · Gap ≥ " + limits.min_gap + " ms" : "");
     const { affected, blocked } = qualityCounts(report);
     const summary = $("quality-summary");
     summary.dataset.blocked = String(blocked > 0);
@@ -1054,6 +1081,7 @@ function qualityCounts(report) {
 
 function openQuality(filter = "all") {
   if (!ensureDraft() || !cues.length) return;
+  profiles.refresh();
   $("quality-profile").value = qualityProfile;
   $("quality-filter").value = filter;
   $("quality-dialog").showModal();
@@ -1111,7 +1139,7 @@ $("quality-reflow").onclick = async () => {
   button.disabled = true;
   $("quality-summary").textContent = "Looking for layout fixes…";
   try {
-    const response = await post("/api/reflow-plan", { profile, cues, duration: mediaDuration() });
+    const response = await post("/api/reflow-plan", { profile: profiles.value(profile), cues, duration: mediaDuration() });
     const { changes, skipped } = await response.json();
     if (!$("quality-dialog").open || revision !== qualityRevision || profile !== qualityProfile) return;
     if (!changes.length) {
@@ -1245,20 +1273,114 @@ document.addEventListener("keydown", (event) => {
     " ": togglePlay, ArrowUp: () => step(-1), ArrowDown: () => step(1),
     ArrowLeft: () => seek(time() - 5000), ArrowRight: () => seek(time() + 5000),
     l: () => $("loop").click(), n: reviewNext, "/": () => $("search").focus(),
+    ",": () => timing.stepFrame(-1), ".": () => timing.stepFrame(1),
   };
   if (actions[event.key]) { event.preventDefault(); actions[event.key](); }
 });
 window.addEventListener("beforeunload", (event) => {
   if (dirty) { event.preventDefault(); event.returnValue = ""; }
 });
+function draftBoundary(edge) {
+  if (selected < 0 || !ensureDraft()) return;
+  if (media.hasAttribute("src") && media.seeking) {
+    toast("Wait for the playhead to settle.");
+    return;
+  }
+  const current = cues[selected];
+  const at = timing.playheadBoundary();
+  try {
+    validateEdit({ ...current, [edge]: at }, selected);
+    const field = $("edit-" + edge);
+    field.value = formatTime(at, true);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.focus({ preventScroll: true });
+    toast("Check the new boundary and apply the edit.");
+  } catch (error) {
+    $("edit-error").textContent = error.message;
+    $("edit-error").hidden = false;
+    toast(error.message);
+  }
+}
+
+const timing = timingTools({
+  element: $, media, post, position: time, seek, formatTime, redraw: drawTimeline,
+  boundary: draftBoundary, selectedCue: () => cues[selected],
+});
+
+const profiles = customerProfiles({
+  element: $, post, download, active: () => qualityProfile,
+  onUse: (id) => {
+    qualityProfile = id;
+    invalidateQuality();
+    save();
+    profiles.refresh();
+  },
+  onReturn: (source) => {
+    $(source + "-profile").value = qualityProfile;
+    $(source + "-dialog").showModal();
+    if (source === "quality") updateQualityDialog();
+    else updateExportCheck();
+  },
+});
+
+async function openPortableProject(payload) {
+  const useVideo = $("review-use-video").checked;
+  const next = {
+    ...payload,
+    storageSlot: payload.id + ":" + crypto.randomUUID(),
+    media: useVideo ? launchMedia.media : "",
+    mediaName: useVideo ? launchMedia.mediaName : "",
+    hasAlignment: useVideo && launchMedia.hasAlignment,
+  };
+  try {
+    await writeProjectRecord("opened:" + next.storageSlot, next);
+    sessionStorage.setItem(launchKey, JSON.stringify({ openedCopy: next.storageSlot }));
+  } catch {
+    throw Error("Could not save this project copy in browser storage.");
+  }
+  openProject(next);
+  save();
+}
+
+reviewPanel({
+  element: $, post, download, formatTime, openProject: openPortableProject, notify: toast,
+  mayOpen: () => cues.length > 0 && ensureDraft(),
+  selectedCue: () => cues[selected],
+  jump: (at) => {
+    const containing = cueAt(at);
+    const index = containing >= 0 ? containing : cues.findIndex((cue) => cue.start >= at);
+    if (index >= 0) revealCue(index);
+    seek(at);
+  },
+  getDraft: () => ({
+    id: project.id, title: project.title, cues, glossary, reviewed: [...reviewed],
+    profile: profiles.value(qualityProfile), comments: reviewState.comments.map((comment) => ({ ...comment })),
+    revisions: reviewState.revisions, duration: mediaDuration(),
+  }),
+  setReview: async (data) => {
+    const next = { comments: data.comments, revisions: data.revisions };
+    try {
+      await writeProjectRecord(storageKey(), next);
+    } catch {
+      throw Error("Could not save review history in browser storage.");
+    }
+    reviewState = next;
+    save();
+  },
+});
+
 fetch("/api/project").then((response) => {
   if (!response.ok) throw Error("Unable to open the local project.");
   return response.json();
-}).then((initial) => {
+}).then(async (initial) => {
+  launchMedia = initial;
+  $("review-use-video-label").hidden = !initial.media;
   launchKey = "subtitle-studio:open:" + initial.id;
   let imported;
-  try { imported = JSON.parse(sessionStorage.getItem(launchKey)); }
-  catch { toast("The imported project could not be restored."); }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(launchKey));
+    imported = saved?.openedCopy ? await readProjectRecord("opened:" + saved.openedCopy) : saved;
+  } catch { toast("The imported project could not be restored."); }
   openProject(imported || initial);
 }).catch((error) => toast(error.message));
 
