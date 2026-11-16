@@ -14,6 +14,16 @@ from pathlib import Path
 
 from .core import Cue, SubtitleError
 from .formats import parse_cues, protect_dialogue_prefix, read_cues, render, validate
+from .studio_quality import (
+    audit,
+    check_row,
+    check_rows,
+    delivery_profile,
+    plan_reflow,
+    reflow,
+    require_delivery,
+)
+from .studio_split import suggest_split
 
 ASSETS = Path(__file__).with_name("studio")
 MAX_REQUEST = 16 * 1024 * 1024
@@ -43,17 +53,11 @@ def export_pair(payload: dict) -> tuple[str, bytes]:
     if fmt not in {"srt", "vtt"}:
         raise SubtitleError("Choose SRT or WebVTT.")
     rows = payload["cues"]
-    if not isinstance(rows, list) or len(rows) > 50_000:
-        raise SubtitleError("Invalid cue list.")
-    for row in rows:
-        if (
-            type(row["start"]) is not int
-            or type(row["end"]) is not int
-            or not all(
-                isinstance(row[lang], str) and "-->" not in row[lang]
-                for lang in ("en", "zh")
-            )
-        ):
+    if "profile" in payload:
+        require_delivery(rows, payload["profile"], payload.get("duration"))
+    else:
+        check_rows(rows)
+        if any("-->" in row[lang] for row in rows for lang in ("en", "zh")):
             raise SubtitleError("A cue contains invalid text or timestamps.")
     name = (
         re.sub(r"[^a-zA-Z0-9]+", "-", payload["title"]).strip("-").lower()[:80]
@@ -232,6 +236,34 @@ def serve(args) -> None:
                         data,
                         "application/zip",
                         f'attachment; filename="{name}-subtitles.zip"',
+                    )
+                elif self.path == "/api/quality":
+                    self.send_json(
+                        audit(
+                            payload["cues"],
+                            payload.get("profile", "general"),
+                            payload.get("duration"),
+                        )
+                    )
+                elif self.path == "/api/reflow":
+                    cue = reflow(payload["cue"], payload.get("profile", "general"))
+                    self.send_json({"cue": cue})
+                elif self.path == "/api/reflow-plan":
+                    self.send_json(
+                        plan_reflow(
+                            payload["cues"],
+                            payload.get("profile", "general"),
+                            payload.get("duration"),
+                        )
+                    )
+                elif self.path == "/api/split":
+                    cue = payload["cue"]
+                    check_row(cue)
+                    columns = delivery_profile(
+                        payload.get("profile", "general")
+                    ).columns
+                    self.send_json(
+                        suggest_split(cue, payload.get("preferred_ms"), columns=columns)
                     )
                 else:
                     self.send_error(404)

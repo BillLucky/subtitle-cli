@@ -48,6 +48,19 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
 
 Drafts and glossary entries are stored in the browser for that project. Reloading restores applied changes. Reattach media selected through the file picker after a reload. Export a copy to use the edited subtitles elsewhere.
 
+## Check a delivery
+
+Open **Quality check** to review measured line lengths, reading speeds, and durations by cue. Select an issue to jump to it, then press **N** or use **Next issue** to continue through the same filter. **Save report** downloads the measurements and issue list as JSON.
+
+| Profile | Max lines per language | EN / ZH display columns per line | EN / ZH display columns per second | Display time |
+| --- | --- | --- | --- | --- |
+| Standard | 2 | 42 / 42 | 24 / 24 | 0.83–6.5 s |
+| Studio | 2 | 42 / 32 | 20 / 18 | 1–6 s |
+
+Standard blocks invalid timing and layout violations at export. It reports reading speed and duration as warnings. Studio also blocks export on reading speed and duration violations. A display column is a width unit. A full-width Han character normally occupies two columns. Use the receiving team's spec when preparing a delivery.
+
+**Reflow** rearranges line breaks in the selected cue. **Reflow layouts…** plans the same fix across the file and previews it before applying. Cues that need more room remain available for review. **Split** suggests paired text boundaries with a shared timecode. Listen and adjust the suggested cut before applying. A merge proceeds only when the resulting text and timing fit the applicable limits. These edits share the same undo history.
+
 ## Generate a new pair
 
 Speech recognition uses MLX on Apple Silicon. Install FFmpeg, then install the MLX dependencies:

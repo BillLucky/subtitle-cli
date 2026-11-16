@@ -85,6 +85,20 @@ def display_width(text: str) -> int:
     )
 
 
+def flatten_caption(text: str, lang: str) -> str:
+    """Join caption lines, keeping spaces between Latin words."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lang != "zh" or not lines:
+        return " ".join(text.split())
+
+    parts = [lines[0]]
+    for left, right in zip(lines, lines[1:]):
+        if display_width(left[-1]) != 2 or display_width(right[0]) != 2:
+            parts.append(" ")
+        parts.append(right)
+    return " ".join("".join(parts).split())
+
+
 def boundary(left: str, right: str, lang: str) -> int:
     tail = left.rstrip(CLOSING)
     if tail and SENTENCE.search(tail[-1:]) and not ABBREVIATION.search(tail):
@@ -119,12 +133,14 @@ def boundary(left: str, right: str, lang: str) -> int:
     return 0
 
 
-def wrap(text: str, lang: str, *, lexical: bool = True) -> str | None:
+def wrap(
+    text: str, lang: str, *, lexical: bool = True, max_width: int = LINE_WIDTH
+) -> str | None:
     text = " ".join(text.split())
     width = display_width(text)
-    if width <= LINE_WIDTH:
+    if width <= max_width:
         return text
-    if width > LINE_WIDTH * 2 + 1:
+    if width > max_width * 2 + 1:
         return None
     if lexical and lang == "zh":
         import jieba
@@ -144,7 +160,7 @@ def wrap(text: str, lang: str, *, lexical: bool = True) -> str | None:
         if right[:1] in "，。！？、；：,.!?;:%" or left[-1:] in "“‘「『《（([":
             continue
         first, second = display_width(left), display_width(right)
-        if max(first, second) <= LINE_WIDTH:
+        if max(first, second) <= max_width:
             score = abs(first - second) - 3 * boundary(left, right, lang)
             if first > second:
                 score += 3

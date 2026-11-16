@@ -40,6 +40,13 @@ let undo = [];
 let glossary = [];
 let confirmChange;
 let timingDrag;
+let qualityProfile = "general";
+let qualityReport;
+let qualityRevision = 0;
+let qualityRequest;
+let qualityRows = [];
+let reviewFilter;
+let splitRequest = 0;
 const HISTORY_LIMIT = 40;
 let waveform = [];
 let waveRate = 8;
@@ -107,7 +114,7 @@ function assess(cue) {
 }
 function save() {
   try {
-    localStorage.setItem(storageKey(), JSON.stringify({ cues, reviewed: [...reviewed], undo, glossary }));
+    localStorage.setItem(storageKey(), JSON.stringify({ cues, reviewed: [...reviewed], undo, glossary, qualityProfile }));
     $("save-status").textContent = "Saved in this browser";
   } catch {
     $("save-status").textContent = "Draft storage full";
@@ -205,7 +212,7 @@ function populateInspector() {
 function updateMeters() {
   for (const lang of ["en", "zh"]) {
     const lines = $("edit-" + lang).value.split("\n");
-    $("" + lang + "-meter").textContent = Math.max(...lines.map(width)) + "/42 cols";
+    $("" + lang + "-meter").textContent = Math.max(...lines.map(width)) + " cols";
   }
 }
 function setSelection(index, { jump = true, scroll = true } = {}) {
@@ -286,6 +293,9 @@ function attach(file) {
 }
 function openProject(payload) {
   project = payload;
+  qualityProfile = "general";
+  reviewFilter = undefined;
+  $("review-next").hidden = true;
   cues = payload.cues.slice();
   undo = [];
   glossary = [];
@@ -298,6 +308,7 @@ function openProject(payload) {
       reviewed = new Set(previous.reviewed);
       undo = Array.isArray(previous.undo) ? previous.undo : [];
       glossary = Array.isArray(previous.glossary) ? previous.glossary : [];
+      qualityProfile = previous.qualityProfile === "studio" ? "studio" : "general";
       $("save-status").textContent = "Local draft restored";
     }
   } catch {
@@ -312,6 +323,8 @@ function openProject(payload) {
   setFilter("all");
   $("project-title").textContent = payload.title || "Subtitle Studio";
   $("export-button").disabled = !cues.length;
+  $("quality-button").disabled = !cues.length;
+  invalidateQuality();
   $("loop").setAttribute("aria-pressed", "false");
   updateMedia(payload.media, payload.mediaName, /\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(payload.mediaName || "") ? "audio" : "video");
   populateInspector();
@@ -350,15 +363,31 @@ function refreshPlayback() {
   const cue = cues[index];
   const english = mode !== "off" && mode !== "zh" ? cue?.en || "" : "";
   const chinese = mode !== "off" && mode !== "en" ? cue?.zh || "" : "";
-  $("caption-en").textContent = english;
-  $("caption-zh").textContent = chinese;
-  const clipped = [english, chinese].some((text) => {
-    const lines = text.split("\n");
-    return lines.length > 2 || lines.some((line) => width(line) > 42);
-  });
-  $("preview-note").hidden = !clipped;
+  let captionsChanged = false;
+  for (const [lang, text] of [["en", english], ["zh", chinese]]) {
+    const caption = $("caption-" + lang);
+    if (caption.textContent !== text) {
+      caption.textContent = text;
+      captionsChanged = true;
+    }
+  }
+  if (captionsChanged) updatePreviewNote();
   drawTimeline();
 }
+function updatePreviewNote() {
+  const clipped = ["caption-en", "caption-zh"].some((id) => {
+    const caption = $(id);
+    return caption.scrollHeight > caption.clientHeight + 1;
+  });
+  $("preview-note").hidden = !clipped;
+}
+new ResizeObserver(updatePreviewNote).observe($("caption-overlay"));
+$("inspect-caption").onclick = () => {
+  if (active < 0 || !ensureDraft()) return;
+  media.pause();
+  revealCue(active);
+};
+
 function setFilter(value) {
   filter = value;
   document.querySelectorAll("[data-filter]").forEach((button) => {
@@ -443,6 +472,7 @@ function remember(edits) {
   if (undo.length > HISTORY_LIMIT) undo.shift();
 }
 function updateAfterEdit() {
+  invalidateQuality();
   flags = cues.map(assess);
   save();
   updateList();
@@ -485,8 +515,7 @@ async function submit(event, action) {
   error.hidden = true;
   button.disabled = true;
   try {
-    await action();
-    dialogForm.closest("dialog").close();
+    if (await action() !== false) dialogForm.closest("dialog").close();
   } catch (e) {
     error.textContent = e.message;
     error.hidden = false;
@@ -551,17 +580,65 @@ function proposeChange(title, summary, label, action, rows = []) {
 }
 $("change-form").onsubmit = (event) => submit(event, () => confirmChange());
 
-$("merge-button").onclick = () => {
+$("merge-button").onclick = async () => {
   if (!ensureDraft() || !cues[selected + 1]) return;
-  const first = cues[selected], second = cues[selected + 1];
+  const index = selected;
+  const first = cues[index], second = cues[index + 1];
+  const profile = qualityProfile;
   const merged = { ...first, end: second.end, en: first.en + "\n" + second.en, zh: first.zh + "\n" + second.zh };
-  const numbers = (selected + 1) + " and " + (selected + 2);
-  const lineCounts = " The result has " + merged.en.split("\n").length + " English and " + merged.zh.split("\n").length + " Chinese lines.";
-  proposeChange("Merge with next cue?", "Cues " + numbers + " will become one cue in both tracks." + lineCounts, "Merge both tracks", () => {
-    validateEdit(merged, selected, selected + 1);
-    replaceCues(2, [merged]);
-    toast("Merged cues " + numbers + ".", true);
-  }, [merged]);
+  const button = $("merge-button");
+  button.disabled = true;
+  try {
+    const fitted = await reflowCue(merged, profile);
+    const report = await (await post("/api/quality", { profile, cues: [fitted] })).json();
+    if (selected !== index || dirty || cues[index] !== first || cues[index + 1] !== second) return;
+    const problems = report.cues[0].issues;
+    const failed = problems.find((issue) => issue.blocking || issue.code === "long_duration");
+    if (failed) throw Error(qualityIssue(failed, report.cues[0], report.limits));
+    const numbers = (index + 1) + " and " + (index + 2);
+    const note = problems.length ? " Review the reading speed before delivery." : "";
+    proposeChange("Merge with next cue?", "Cues " + numbers + " will become one cue in both tracks." + note, "Merge both tracks", () => {
+      validateEdit(fitted, index, index + 1);
+      replaceCues(2, [fitted]);
+      toast("Merged cues " + numbers + ".", true);
+    }, [fitted]);
+  } catch (error) {
+    if (selected !== index) return;
+    $("edit-error").textContent = "Cannot merge these cues. " + error.message;
+    $("edit-error").hidden = false;
+  } finally {
+    button.disabled = selected + 1 >= cues.length;
+  }
+};
+
+async function reflowCue(cue, profile = qualityProfile) {
+  const response = await post("/api/reflow", { profile, cue });
+  return (await response.json()).cue;
+}
+
+$("reflow-button").onclick = async () => {
+  if (selected < 0 || !ensureDraft()) return;
+  const index = selected;
+  const previous = cues[index];
+  const button = $("reflow-button");
+  button.disabled = true;
+  try {
+    const cue = await reflowCue(previous);
+    if (selected !== index || dirty || cues[index] !== previous) return;
+    if (cue.en === previous.en && cue.zh === previous.zh) {
+      toast("This cue already fits the selected profile.");
+      return;
+    }
+    validateEdit(cue, index);
+    applyChanges([{ index, cue }]);
+    toast("Reflowed both tracks. Timecodes are unchanged.", true);
+  } catch (error) {
+    if (selected !== index) return;
+    $("edit-error").textContent = error.message + " Use Split to review a suggested cut.";
+    $("edit-error").hidden = false;
+  } finally {
+    button.disabled = false;
+  }
 };
 $("restore-button").onclick = () => {
   if (!ensureDraft()) return;
@@ -572,19 +649,41 @@ $("restore-button").onclick = () => {
     toast("Restored " + originals.length + " original cues.", true);
   });
 };
-$("split-button").onclick = () => {
+$("split-button").onclick = async () => {
   if (!ensureDraft() || selected < 0) return;
   const cue = cues[selected];
+  const request = ++splitRequest;
   const at = Math.round(time());
-  const split = at > cue.start + 200 && at < cue.end - 200 ? at : Math.floor((cue.start + cue.end) / 2);
-  $("split-time").value = formatTime(split, true);
+  const preferred = at > cue.start + 200 && at < cue.end - 200 ? at : null;
+  $("split-time").value = formatTime(preferred ?? Math.floor((cue.start + cue.end) / 2), true);
+  const fields = [$("split-time")];
   for (const lang of ["en", "zh"]) {
     const [first, ...rest] = cue[lang].split("\n");
+    fields.push($("split-" + lang + "-before"), $("split-" + lang + "-after"));
     $("split-" + lang + "-before").value = first;
     $("split-" + lang + "-after").value = rest.join("\n");
   }
+  const initial = fields.map((field) => field.value);
+  $("split-hint").textContent = "Finding a suggested cut…";
   $("split-form").querySelector(".dialog-error").hidden = true;
   $("split-dialog").showModal();
+  try {
+    const split = await (await post("/api/split", { cue, profile: qualityProfile, preferred_ms: preferred })).json();
+    if (!$("split-dialog").open || request !== splitRequest) return;
+    if (fields.every((field, index) => field.value === initial[index])) {
+      $("split-time").value = formatTime(split.after.start, true);
+      for (const side of ["before", "after"]) {
+        for (const lang of ["en", "zh"]) $("split-" + lang + "-" + side).value = split[side][lang];
+      }
+      $("split-hint").textContent = "Suggested cut. Listen to the dialogue and confirm the shared timecode.";
+    } else {
+      $("split-hint").textContent = "Check the shared timecode and both sides of the cut.";
+    }
+  } catch {
+    if ($("split-dialog").open && request === splitRequest) {
+      $("split-hint").textContent = "Choose a shared timecode and divide the text in both languages.";
+    }
+  }
 };
 $("split-form").onsubmit = (event) => submit(event, async () => {
   const cue = cues[selected];
@@ -721,7 +820,13 @@ media.addEventListener("error", () => {
 $("attach-button").onclick = () => $("attach-file").click();
 $("attach-file").onchange = () => { attach($("attach-file").files[0]); $("attach-file").value = ""; };
 $("import-button").onclick = () => { if (ensureDraft()) $("import-dialog").showModal(); };
-$("export-button").onclick = () => { if (ensureDraft()) $("export-dialog").showModal(); };
+$("export-button").onclick = () => {
+  if (!ensureDraft()) return;
+  $("export-profile").value = qualityProfile;
+  $("export-form").querySelector(".dialog-error").hidden = true;
+  $("export-dialog").showModal();
+  updateExportCheck();
+};
 $("help-button").onclick = () => $("help-dialog").showModal();
 $("replace-button").onclick = () => {
   if (!ensureDraft()) return;
@@ -749,17 +854,291 @@ $("import-form").onsubmit = (event) => submit(event, async () => {
   event.target.reset();
 });
 $("export-form").onsubmit = (event) => submit(event, async () => {
-  const response = await post("/api/export", { title: project.title, format: $("export-format").value, cues });
-  const href = URL.createObjectURL(await response.blob());
+  const report = await loadQuality();
+  if (report.cues.some((row) => row.issues.some((issue) => issue.blocking))) {
+    throw Error("Resolve the export blockers first. Review issues to jump to the affected cues.");
+  }
+  const response = await post("/api/export", {
+    title: project.title,
+    format: $("export-format").value,
+    profile: qualityProfile,
+    cues,
+    duration: mediaDuration(),
+  });
+  const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "subtitles.zip";
+  download(await response.blob(), filename);
+  toast("Both subtitle tracks exported.");
+});
+function download(blob, filename) {
+  const href = URL.createObjectURL(blob);
   const link = el("a");
   link.href = href;
-  link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "subtitles.zip";
+  link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(href), 30000);
-  toast("Both subtitle tracks exported.");
-});
+}
+function mediaDuration() {
+  return Number.isFinite(media.duration) ? Math.round(media.duration * 1000) : undefined;
+}
+
+function invalidateQuality() {
+  qualityRevision++;
+  qualityReport = undefined;
+  qualityRequest = undefined;
+}
+
+function loadQuality() {
+  const key = [qualityRevision, qualityProfile, mediaDuration()].join(":");
+  if (qualityRequest?.key === key) return qualityRequest.promise;
+  const payload = { profile: qualityProfile, cues, duration: mediaDuration() };
+  const promise = post("/api/quality", payload).then((response) => response.json()).catch((error) => {
+    if (qualityRequest?.key === key) qualityRequest = undefined;
+    throw error;
+  });
+  qualityRequest = { key, promise };
+  return promise;
+}
+
+function qualityIssue(issue, row, limits) {
+  const label = issue.lang === "zh" ? "Chinese" : "English";
+  const track = row.tracks[issue.lang];
+  switch (issue.code) {
+    case "line_count": return label + " · " + track.lines + " lines, max 2";
+    case "line_width": return label + " · " + track.width + " cols, max " + limits.columns[issue.lang];
+    case "reading_speed": return label + " · " + Number(track.speed).toFixed(1) + " cols/s, max " + limits.reading_speed[issue.lang];
+    case "short_duration": return "Duration · " + (row.duration / 1000).toFixed(2) + " s, min " + limits.min_duration / 1000 + " s";
+    case "long_duration": return "Duration · " + (row.duration / 1000).toFixed(2) + " s, max " + limits.max_duration / 1000 + " s";
+    default: return issue.message;
+  }
+}
+
+function revealCue(index) {
+  $("search").value = "";
+  setFilter("all");
+  setSelection(index);
+  $("cue-" + index)?.focus({ preventScroll: true });
+}
+
+function jumpToQualityCue(index) {
+  reviewFilter = $("quality-filter").value;
+  $("review-next").hidden = false;
+  $("quality-dialog").close();
+  media.pause();
+  revealCue(index);
+}
+
+function matchesQualityFilter(issue, kind) {
+  if (kind === "all") return true;
+  if (kind === "blocking") return issue.blocking;
+  const layout = issue.code === "line_count" || issue.code === "line_width";
+  if (kind === "layout") return layout;
+  if (kind === "reading_speed") return issue.code === "reading_speed";
+  return !layout && issue.code !== "reading_speed";
+}
+
+async function reviewNext() {
+  if (!cues.length || !ensureDraft()) return;
+  const button = $("review-next");
+  if (button.disabled) return;
+  button.disabled = true;
+  const revision = qualityRevision;
+  const profile = qualityProfile;
+  try {
+    const report = await loadQuality();
+    if (revision !== qualityRevision || dirty || profile !== qualityProfile) return;
+    const kind = reviewFilter ?? "all";
+    const matches = report.cues.filter((row) =>
+      row.issues.some((issue) => matchesQualityFilter(issue, kind)));
+    const next = matches.find((row) => row.index > selected) ?? matches[0];
+    if (next) {
+      media.pause();
+      revealCue(next.index);
+    } else {
+      toast("No remaining issues in this review.");
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("review-next").onclick = reviewNext;
+
+function showQualityRows() {
+  if (!qualityReport) return;
+  const { limits } = qualityReport;
+  const kind = $("quality-filter").value;
+  qualityRows = qualityReport.cues.flatMap((row) => {
+    const issues = row.issues.filter((issue) => matchesQualityFilter(issue, kind));
+    return issues.length ? [{ ...row, issues }] : [];
+  });
+  const listNode = $("quality-list");
+  listNode.replaceChildren();
+  const pageSize = 50;
+  function appendPage(offset) {
+    const fragment = document.createDocumentFragment();
+    for (const row of qualityRows.slice(offset, offset + pageSize)) {
+      const button = el("button", "quality-row");
+      const timecode = el("span", "cue-time", formatTime(row.start, true));
+      timecode.append(el("span", "", "Cue " + (row.index + 1)));
+      const details = el("span");
+      details.append(
+        el("span", "quality-reason", row.issues.map((issue) => qualityIssue(issue, row, limits)).join(" · ")),
+        el("span", "quality-copy", cues[row.index][row.issues.some((issue) => issue.lang === "zh") ? "zh" : "en"].replaceAll("\n", " ")),
+      );
+      button.append(timecode, details);
+      button.onclick = () => jumpToQualityCue(row.index);
+      fragment.append(button);
+    }
+    if (offset + pageSize < qualityRows.length) {
+      const more = el("button", "button subtle", "Show more cues");
+      more.onclick = () => {
+        more.remove();
+        appendPage(offset + pageSize);
+        listNode.children[offset + pageSize]?.focus({ preventScroll: true });
+      };
+      fragment.append(more);
+    }
+    listNode.append(fragment);
+  }
+  appendPage(0);
+  if (!qualityRows.length) listNode.append(el("p", "list-empty", "No matching issues."));
+  $("quality-next").disabled = !qualityRows.length;
+}
+
+async function updateQualityDialog() {
+  const profile = qualityProfile;
+  qualityReport = undefined;
+  $("quality-list").replaceChildren();
+  $("quality-limits").textContent = "";
+  $("quality-download").disabled = true;
+  $("quality-reflow").disabled = true;
+  $("quality-next").disabled = true;
+  $("quality-summary").textContent = "Checking both tracks…";
+  try {
+    const report = await loadQuality();
+    if (!$("quality-dialog").open || profile !== qualityProfile) return;
+    qualityReport = report;
+    const { limits } = report;
+    $("quality-limits").textContent =
+      "2 lines · EN " + limits.columns.en + " cols / " + limits.reading_speed.en +
+      " cols/s · 中文 " + limits.columns.zh + " cols / " + limits.reading_speed.zh +
+      " cols/s · " + limits.min_duration / 1000 + "–" + limits.max_duration / 1000 + " s";
+    const { affected, blocked } = qualityCounts(report);
+    const summary = $("quality-summary");
+    summary.dataset.blocked = String(blocked > 0);
+    summary.textContent = affected
+      ? cueCount(affected) + " to review · " + cueCount(blocked) + " blocking export"
+      : "All " + cues.length.toLocaleString() + " cues pass this profile.";
+    $("quality-download").disabled = false;
+    $("quality-reflow").disabled = !report.cues.some((row) =>
+      row.issues.some((issue) => matchesQualityFilter(issue, "layout")));
+    showQualityRows();
+  } catch (error) {
+    if (profile === qualityProfile) $("quality-summary").textContent = error.message;
+  }
+}
+
+function cueCount(count) {
+  return count.toLocaleString() + (count === 1 ? " cue" : " cues");
+}
+
+function qualityCounts(report) {
+  const affected = report.cues.filter((cue) => cue.issues.length).length;
+  const blocked = report.cues.filter((cue) => cue.issues.some((issue) => issue.blocking)).length;
+  return { affected, blocked };
+}
+
+function openQuality(filter = "all") {
+  if (!ensureDraft() || !cues.length) return;
+  $("quality-profile").value = qualityProfile;
+  $("quality-filter").value = filter;
+  $("quality-dialog").showModal();
+  updateQualityDialog();
+}
+
+async function updateExportCheck() {
+  const profile = qualityProfile;
+  const status = $("export-check");
+  const button = $("export-form").querySelector("[type=submit]");
+  status.textContent = "Checking both tracks…";
+  status.dataset.blocked = "false";
+  $("export-review").hidden = true;
+  button.disabled = true;
+  try {
+    const report = await loadQuality();
+    if (!$("export-dialog").open || profile !== qualityProfile) return;
+    const { affected, blocked } = qualityCounts(report);
+    status.dataset.blocked = String(blocked > 0);
+    status.textContent = blocked
+      ? cueCount(blocked) + (blocked === 1 ? " blocks" : " block") + " this export."
+      : affected ? "Ready to export · " + affected.toLocaleString() + " timing or reading speed warnings." : "Both tracks pass.";
+    $("export-review").hidden = !affected;
+    $("export-review").dataset.filter = blocked ? "blocking" : "all";
+    button.disabled = Boolean(blocked);
+  } catch (error) {
+    if (profile === qualityProfile) status.textContent = error.message;
+  }
+}
+
+$("quality-button").onclick = () => openQuality();
+$("export-review").onclick = () => {
+  $("export-dialog").close();
+  openQuality($("export-review").dataset.filter);
+};
+$("quality-profile").onchange = () => {
+  qualityProfile = $("quality-profile").value;
+  save();
+  updateQualityDialog();
+};
+$("export-profile").onchange = () => {
+  qualityProfile = $("export-profile").value;
+  save();
+  updateExportCheck();
+};
+$("quality-filter").onchange = showQualityRows;
+$("quality-next").onclick = () => {
+  const next = qualityRows.find((row) => row.index > selected) || qualityRows[0];
+  if (next) jumpToQualityCue(next.index);
+};
+$("quality-reflow").onclick = async () => {
+  const profile = qualityProfile;
+  const revision = qualityRevision;
+  const button = $("quality-reflow");
+  button.disabled = true;
+  $("quality-summary").textContent = "Looking for layout fixes…";
+  try {
+    const response = await post("/api/reflow-plan", { profile, cues, duration: mediaDuration() });
+    const { changes, skipped } = await response.json();
+    if (!$("quality-dialog").open || revision !== qualityRevision || profile !== qualityProfile) return;
+    if (!changes.length) {
+      $("quality-summary").textContent = "These cues need a split or a text edit.";
+      return;
+    }
+    $("quality-dialog").close();
+    const note = skipped.length ? " " + cueCount(skipped.length) + " still need a split or a text edit." : "";
+    proposeChange("Apply layout fixes?", "Reflow " + cueCount(changes.length) + " without changing text or timecodes." + note, "Apply reflow", () => {
+      for (const { cue, index } of changes) validateEdit(cue, index);
+      applyChanges(changes);
+      toast("Updated the layout of " + cueCount(changes.length) + ".", true);
+    }, changes.slice(0, 2).map(({ cue }) => cue));
+  } catch (error) {
+    if (profile === qualityProfile) $("quality-summary").textContent = error.message;
+  } finally {
+    if (profile === qualityProfile) button.disabled = false;
+  }
+};
+
+$("quality-download").onclick = () => {
+  if (!qualityReport) return;
+  const name = project.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "subtitles";
+  const report = { title: project.title, ...qualityReport };
+  download(new Blob([JSON.stringify(report, null, 2) + "\n"], { type: "application/json" }), name + "-quality.json");
+};
+
 function replaceMatches() {
   const lang = $("replace-lang").value, term = $("replace-find").value;
   if (!term) return [];
@@ -865,7 +1244,7 @@ document.addEventListener("keydown", (event) => {
   const actions = {
     " ": togglePlay, ArrowUp: () => step(-1), ArrowDown: () => step(1),
     ArrowLeft: () => seek(time() - 5000), ArrowRight: () => seek(time() + 5000),
-    l: () => $("loop").click(), "/": () => $("search").focus(),
+    l: () => $("loop").click(), n: reviewNext, "/": () => $("search").focus(),
   };
   if (actions[event.key]) { event.preventDefault(); actions[event.key](); }
 });

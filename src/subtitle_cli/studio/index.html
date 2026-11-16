@@ -9,13 +9,17 @@
   <script src="/app.js" type="module"></script>
 </head>
 <body>
+  <a class="skip-link" href="#cue-list">Skip to captions</a>
   <header class="topbar">
     <a class="brand" href="/" aria-label="Subtitle Studio home"><span class="brand-mark" data-icon="wave"></span>Subtitle <span>Studio</span></a>
     <span class="top-divider"></span>
     <span class="workspace"><i></i> Local workspace</span>
     <span id="save-status" class="save-status" role="status"></span>
-    <button class="button" id="import-button" data-icon="folder">Open files</button>
-    <button class="button primary" id="export-button" data-icon="download" disabled>Export</button>
+    <div class="top-actions">
+      <button class="button subtle" id="import-button" data-icon="folder">Open files</button>
+      <button class="button subtle" id="quality-button" disabled>Quality check</button>
+      <button class="button primary" id="export-button" data-icon="download" disabled>Export</button>
+    </div>
   </header>
 
   <main>
@@ -44,7 +48,7 @@
               <div id="caption-en" lang="en"></div><div id="caption-zh" lang="zh-Hans"></div>
             </div>
           </div>
-          <p id="preview-note" class="preview-note" hidden>Long caption · Full text in Captions</p>
+          <div id="preview-note" class="preview-note" hidden><span>Long caption · Preview shortened</span><button type="button" id="inspect-caption" class="button subtle">Inspect cue</button></div>
           <label class="sr-only" for="scrub">Playback position</label>
           <input type="range" id="scrub" class="scrub" min="0" max="100" value="0" step="0.01" disabled>
           <div class="transport">
@@ -83,15 +87,17 @@
         </div>
         <div class="filters" aria-label="Filter captions">
           <button class="filter active" data-filter="all">All cues</button>
-          <button class="filter" data-filter="flagged"><span class="flag-dot"></span>Needs attention <span id="flag-count"></span></button>
+          <button class="filter" data-filter="flagged" title="Quick checks using Standard limits"><span class="flag-dot"></span>Needs attention <span id="flag-count"></span></button>
           <button class="filter" data-filter="reviewed">Reviewed <span id="review-count"></span></button>
+          <button class="filter" id="review-next" title="Next cue with an issue · N" hidden>Next issue →</button>
         </div>
         <div class="column-headings"><span>Timecode</span><span><i>EN</i> English</span><span><i>中</i> 简体中文</span><span></span></div>
-        <div id="cue-list" class="cue-list" aria-label="Subtitle cues"></div>
+        <div id="cue-list" class="cue-list" aria-label="Subtitle cues" tabindex="-1"></div>
         <form class="inspector" id="inspector" hidden>
           <div class="inspector-heading">
             <div><strong id="inspector-title">Edit cue</strong><span id="cue-flag" class="cue-flag"></span></div>
             <div class="inspector-actions">
+              <button type="button" class="button subtle" id="reflow-button" title="Fit existing words into two lines">Reflow</button>
               <button type="button" class="button subtle" id="split-button" title="Split cue into two">Split</button>
               <button type="button" class="button subtle" id="merge-button" title="Preview a merge with the next cue">Merge…</button>
               <button type="button" class="button subtle" id="undo" data-icon="undo" title="Undo last edit" disabled>Undo</button>
@@ -130,11 +136,34 @@
   <dialog id="export-dialog">
     <form id="export-form">
       <div class="dialog-heading"><h2>Export both tracks</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
-      <p>Download English and Simplified Chinese as two synchronized files in one ZIP.</p>
+      <p>Download two synchronized subtitle files in one ZIP.</p>
+      <label>Delivery profile<select id="export-profile">
+        <option value="general">Standard · Layout check</option>
+        <option value="studio">Studio · Layout, timing, and reading speed</option>
+      </select></label>
+      <p id="export-check" class="check-status" role="status"></p>
       <label>Format<select id="export-format"><option value="srt">SRT · 100LS and most players</option><option value="vtt">WebVTT · browsers</option></select></label>
       <p class="dialog-error" role="alert" hidden></p>
-      <button class="button primary" type="submit" data-icon="download">Download ZIP</button>
+      <div class="dialog-actions">
+        <button class="button subtle" id="export-review" type="button" hidden>Review issues</button>
+        <button class="button primary" type="submit" data-icon="download">Download ZIP</button>
+      </div>
     </form>
+  </dialog>
+  <dialog id="quality-dialog" class="quality-dialog" aria-labelledby="quality-title">
+    <div class="dialog-heading"><h2 id="quality-title">Quality check</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
+    <div class="quality-options">
+      <label>Delivery profile<select id="quality-profile"><option value="general">Standard</option><option value="studio">Studio</option></select></label>
+      <label>Show<select id="quality-filter"><option value="all">All issues</option><option value="blocking">Export blockers</option><option value="layout">Line length and count</option><option value="reading_speed">Reading speed</option><option value="timing">Timing</option></select></label>
+    </div>
+    <p id="quality-limits" class="mono"></p>
+    <p id="quality-summary" role="status"></p>
+    <div id="quality-list" class="quality-list" aria-label="Cues that need attention"></div>
+    <div class="dialog-actions">
+      <button class="button subtle" type="button" id="quality-download" disabled>Save report</button>
+      <button class="button subtle" type="button" id="quality-reflow" disabled>Reflow layouts…</button>
+      <button class="button primary" type="button" id="quality-next" disabled>Jump to next issue</button>
+    </div>
   </dialog>
   <dialog id="replace-dialog">
     <form id="replace-form">
@@ -172,7 +201,7 @@
   <dialog id="split-dialog">
     <form id="split-form">
       <div class="dialog-heading"><h2>Split cue</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
-      <p>Choose a shared timecode and check the split in both languages.</p>
+      <p id="split-hint" role="status">Choose a shared timecode and check the split in both languages.</p>
       <label>Split at<input id="split-time" required></label>
       <div class="edit-texts">
         <label>English · before<textarea id="split-en-before" rows="2" required></textarea></label>
@@ -186,7 +215,7 @@
   </dialog>
   <dialog id="help-dialog">
     <div class="dialog-heading"><h2>Keyboard shortcuts</h2><button type="button" class="icon-button" data-close data-icon="close" aria-label="Close"></button></div>
-    <dl class="shortcuts"><dt>Play / pause</dt><dd><kbd>Space</kbd></dd><dt>Previous / next cue</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd><dt>Seek five seconds</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd><dt>Loop selected cue</dt><dd><kbd>L</kbd></dd><dt>Find captions</dt><dd><kbd>/</kbd></dd><dt>Apply edit</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></dd></dl>
+    <dl class="shortcuts"><dt>Play / pause</dt><dd><kbd>Space</kbd></dd><dt>Previous / next cue</dt><dd><kbd>↑</kbd> <kbd>↓</kbd></dd><dt>Seek five seconds</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd><dt>Loop selected cue</dt><dd><kbd>L</kbd></dd><dt>Next cue with an issue</dt><dd><kbd>N</kbd></dd><dt>Find captions</dt><dd><kbd>/</kbd></dd><dt>Apply edit</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></dd></dl>
   </dialog>
 </body>
 </html>
