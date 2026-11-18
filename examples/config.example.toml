@@ -1,0 +1,9 @@
+# Copy this file outside the repository and pass it with --config.
+# Use the model ID served by your own Chat Completions endpoint.
+[llm]
+base_url = "http://127.0.0.1:8000/v1"
+model = "your-served-model-name"
+json_mode = true
+# qwen_thinking = false  # Enable only if your endpoint supports this option.
+workers = 1
+# Supply credentials through SUBTITLE_LLM_API_KEY when required.

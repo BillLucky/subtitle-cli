@@ -4,6 +4,8 @@
 
 从音视频生成时间码一致的英语和简体中文字幕，再在本地浏览器里同步校对。CLI 也支持日语、韩语、西班牙语、法语、德语、意大利语、葡萄牙语和俄语。
 
+[完整 CLI 手册](docs/cli.zh-CN.md) · [English CLI handbook](docs/cli.md) · [可运行样例](examples/README.md) · [本地技能安装](docs/skills.md)
+
 ![字幕工作台的视频预览、音频波形与中英双语编辑区](docs/images/studio.png)
 
 ## 打开编辑器
@@ -71,6 +73,8 @@ Standard 会拦截时间码无效及排版超限的字幕，阅读速度、时�
 
 ## 生成新字幕
 
+全部命令与参数、批量处理、内嵌字幕提取和故障处理见 [CLI 手册](docs/cli.zh-CN.md)。可用 `uv run --no-sync subtitle --version` 查看当前安装版本。
+
 Apple Silicon Mac 可用 MLX 完成本地语音识别。安装 FFmpeg 后运行：
 
 ```sh
@@ -105,5 +109,11 @@ uv run --no-sync subtitle check episode.en.srt episode.zh.srt
 ```
 
 导入 100LS 时，将两份 SRT 分别放入学习语言和母语的轨道。自动识别和译文仍适合人工复听。CLI 会把阅读速度和行长等问题写进 `*.qa.json`。
+
+## 使用本地技能
+
+仓库附带 [`subtitle-studio` 技能](skills/subtitle-studio/SKILL.md)，按 [安装指南](docs/skills.md) 链接到本机 Codex 技能目录即可复用。它会根据输入选择已有字幕翻译、文字字幕提取或本地音轨识别，再检查中英两轨。配套调用脚本可以在仓库外运行，选中的媒体无需搬进项目。
+
+示例：“用 `$subtitle-studio` 处理我选中的这些视频。优先保留可用的原始字幕，翻译后输出独立的中英 SRT，列出需要复核的句子。”
 
 [协作指南和问题标签](CONTRIBUTING.md)

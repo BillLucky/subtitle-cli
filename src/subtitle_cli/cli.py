@@ -7,6 +7,7 @@ import math
 import subprocess
 import sys
 from contextlib import contextmanager
+from importlib.metadata import version
 from pathlib import Path
 
 from .asr import ALIGNER, MODEL, capture, remove_context_echo
@@ -171,6 +172,9 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="subtitle",
         description="Local speech recognition and synchronized bilingual subtitle export.",
+    )
+    root.add_argument(
+        "--version", action="version", version=f"%(prog)s {version('subtitle-cli')}"
     )
     sub = root.add_subparsers(dest="command", required=True)
     run = sub.add_parser(

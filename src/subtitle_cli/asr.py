@@ -140,10 +140,12 @@ def capture(
 
         import numpy as np
         from mlx_qwen3_asr import transcribe
-    except ImportError as exc:
+    except ModuleNotFoundError as exc:
         raise SubtitleError(
             "Install local ASR with: uv sync --python 3.12 --extra mlx"
         ) from exc
+    except ImportError as exc:
+        raise SubtitleError(f"Local ASR could not initialize: {exc}") from exc
 
     media = media.resolve(strict=True)
     stat = media.stat()

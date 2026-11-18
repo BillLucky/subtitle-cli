@@ -4,6 +4,8 @@
 
 Generate synchronized English and Simplified Chinese subtitles, then review both tracks together in a local browser editor. The CLI also supports French, German, Italian, Japanese, Korean, Portuguese, Russian, and Spanish.
 
+[CLI handbook](docs/cli.md) · [中文 CLI 手册](docs/cli.zh-CN.md) · [Runnable examples](examples/README.md) · [Local Codex skill](docs/skills.md)
+
 ![Subtitle Studio showing video playback, waveform, and paired caption editing](docs/images/studio.png)
 
 ## Open the editor
@@ -71,6 +73,8 @@ Standard blocks invalid timing and layout violations at export. It reports readi
 
 ## Generate a new pair
 
+For every command and option, batch recipes, embedded subtitle extraction, and troubleshooting, see the [CLI handbook](docs/cli.md). Check your installed version with `uv run --no-sync subtitle --version`.
+
 Speech recognition uses MLX on Apple Silicon. Install FFmpeg, then install the MLX dependencies:
 
 ```sh
@@ -105,6 +109,12 @@ uv run --no-sync subtitle check episode.en.srt episode.zh.srt
 ```
 
 Use the paired SRT files as the learning and native language tracks in 100LS. Automated transcription and translation can still need human review. The CLI writes a `*.qa.json` report with display and reading-speed flags.
+
+## Use the local skill
+
+The repository includes a maintained [`subtitle-studio` skill](skills/subtitle-studio/SKILL.md). Install it into your local Codex skill directory using the [setup guide](docs/skills.md). It chooses between existing subtitles, embedded text subtitle tracks, and local speech recognition, then checks the paired output. The wrapper works outside the repository, so you can select media from any directory.
+
+Example request: “Use `$subtitle-studio` to create separate English and Chinese SRT files for these videos, preserve any usable existing subtitles, and report cues that need review.”
 
 ## Contribute
 

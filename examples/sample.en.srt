@@ -1,0 +1,8 @@
+1
+00:00:00,500 --> 00:00:03,500
+Good subtitles begin
+with careful listening.
+
+2
+00:00:04,000 --> 00:00:07,000
+Keep the meaning. Give each line room.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Subtitle Studio"
+  short_description: "Create, translate, and review paired EN/ZH subtitles"
+  default_prompt: "用 $subtitle-studio 为我选中的视频、音频或已有字幕制作并校对时间码一致的独立中英双轨 SRT，并列出产物路径与待复核项。"

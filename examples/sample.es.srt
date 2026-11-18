@@ -1,0 +1,9 @@
+1
+00:00:00,500 --> 00:00:03,500
+Los buenos subtítulos empiezan
+por escuchar con atención.
+
+2
+00:00:04,000 --> 00:00:07,000
+Conserva el sentido.
+Deja espacio para cada línea.

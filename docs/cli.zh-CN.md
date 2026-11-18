@@ -1,0 +1,418 @@
+# CLI 使用手册
+
+[English](cli.md) · [简体中文](cli.zh-CN.md) · [项目 README](../README.zh-CN.md)
+
+Subtitle Studio 可以把视频、音频或已有字幕制作成时间轴完全对应的多语言字幕。正常的识别或翻译任务始终生成 **两个独立、配套的英文和简体中文字幕文件**。原语言为西班牙语等其他语言时，还会保留原语言字幕。各语言逐条共享起止时间，可供播放器、剪辑工具或 100LS 的学习语言与母语轨道使用。
+
+本手册对应实际实现的 CLI。交付规范、双轨编辑、术语表、审阅版本和中英字幕 ZIP 导出在浏览器编辑器中完成。CLI 目前不生成把两种语言叠放在同一个文件中的字幕格式。
+
+## 安装与第一次运行
+
+以下命令在仓库根目录执行。示例使用 `uv run --no-sync subtitle`；激活项目虚拟环境后，可以直接使用等价的 `subtitle` 命令。
+
+```sh
+uv sync --locked
+uv run --no-sync subtitle --help
+uv run --no-sync subtitle --version
+uv run --no-sync subtitle languages
+```
+
+本地语音识别使用 Apple Silicon Mac，并需安装可选的 MLX 依赖。请另外安装 FFmpeg，确保 `ffmpeg` 和 `ffprobe` 已加入 `PATH`。
+
+```sh
+uv sync --locked --extra mlx
+ffmpeg -version
+ffprobe -version
+```
+
+项目要求 Python 3.11 及以上版本。当前 CLI 使用 Unix 文件锁，不支持 Windows。浏览器编辑、格式转换、字幕校验和已有字幕翻译不需要 MLX 或 ASR 权重；媒体识别需要 MLX 扩展、FFmpeg 以及识别和对齐模型。
+
+正常运行 `run` 或 `translate` 前，先完成[翻译配置](#翻译配置)。建议先用一分钟检查效果：
+
+```sh
+uv run --no-sync subtitle run "videos/interview.mp4" \
+  --source en --duration 60 --format srt,vtt \
+  -o output/interview-preview
+```
+
+首次运行可能下载模型。检查一分钟的结果后，换一个输出目录处理完整内容：
+
+```sh
+uv run --no-sync subtitle run "videos/interview.mp4" \
+  --source en --format srt,vtt -o output/interview
+```
+
+## 选择工作流
+
+| 输入或目标 | 命令 | 结果 |
+| --- | --- | --- |
+| 英文视频或音频 | `run INPUT --source en` | 英文原字幕和中文译文 |
+| 中文视频或音频 | `run INPUT --source zh` | 中文原字幕和英文译文 |
+| 其他支持语言的媒体 | `run INPUT --source es` | 西班牙语原字幕、中文和英文 |
+| 已有原语言字幕 | `translate INPUT --source en` | 保留原时间轴，生成中英配套字幕 |
+| 增加目标语言 | 添加 `--also ja --also fr` | 常规结果加日语和法语 |
+| 仅在本地识别原文 | `run INPUT --original-only` | 只生成原语言字幕，跳过翻译 |
+| 转换字幕格式 | `convert INPUT OUTPUT` | SRT、WebVTT 或纯文本 |
+| 校验配套字幕 | `check EN.srt ZH.srt` | 校验时间轴并报告排版提示数量 |
+| 审校并制作交付文件 | `studio --en EN.srt --zh ZH.srt` | 本地浏览器编辑器 |
+
+`run` 接受 FFmpeg 能够解码的媒体，例如 MKV、MP4、WAV、MP3、M4A，实际取决于所用编码。它对所选音轨进行语音识别，不读取视频内嵌字幕，也不识别画面上烧录的文字。已有文本字幕轨时，可使用下文的[内嵌字幕提取流程](#提取内嵌字幕)。
+
+## 常用场景
+
+### 英文、中文媒体识别
+
+```sh
+# 英文录音：保留英文，翻译为简体中文。
+uv run --no-sync subtitle run "videos/product interview.mkv" \
+  --source en --name interview --format srt,vtt,txt \
+  --context "Acme; presenter: Maya; product: Field Notes" \
+  -o output/interview
+
+# 中文录音：保留中文，翻译为英文。
+uv run --no-sync subtitle run "audio/中文访谈.m4a" \
+  --source zh --name interview-zh -o output/interview-zh
+
+# 使用第二条音轨，序号从 0 开始。
+uv run --no-sync subtitle run "videos/multitrack.mkv" \
+  --source en --audio-track 1 -o output/multitrack
+```
+
+`--context` 使用简短、相关的人名和术语，为识别和翻译提供上下文。已知的识别拼写错误可以用 `--replace '原文=替换文本'` 修正，支持重复指定。替换发生在源字幕整理阶段，不会改写缓存中的原始识别结果。
+
+```sh
+uv run --no-sync subtitle run "videos/interview.mp4" \
+  --source en --replace 'Acmey=Acme' --replace 'fieldnotes=Field Notes' \
+  -o output/interview
+```
+
+### 其他语言与额外输出
+
+```sh
+# 西班牙语原文 + 中文 + 英文 + 日语 + 法语。
+uv run --no-sync subtitle run "videos/lesson-es.mp4" \
+  --source es --also ja --also fr --format srt,vtt \
+  -o output/lesson-es
+
+# 由 ASR 自动识别口语语言。
+uv run --no-sync subtitle run "audio/recording.wav" -o output/recording
+```
+
+自动识别会将首次检测到的口语语言用于该文件后续片段。批量处理时，各文件分别检测；同一录音内部切换语言的可靠性尚无保证。短片或已知语言建议显式指定 `--source`。CLI 暂无按说话人分配语言的选项，各目标语言也不会生成独立切分的时间轴。
+
+### 翻译已有字幕
+
+```sh
+uv run --no-sync subtitle translate examples/sample.en.srt \
+  --source en -o output/sample
+
+uv run --no-sync subtitle translate examples/sample.zh.srt \
+  --source zh --format srt,vtt -o output/sample-zh
+
+uv run --no-sync subtitle translate examples/sample.es.srt \
+  --source es --also ja -o output/sample-es
+```
+
+这些命令调用配置的 LLM，逐毫秒保留源文件的起止时间，不运行语音识别。`--source` 必须是输入字幕的实际语言；已有字幕不能使用 `auto`。
+
+输入必须是 UTF-8 编码的 SRT 或 WebVTT，各条字幕需要非空、顺序正确且不重叠。滚动字幕存在重叠或时间码不合法时，先修复再翻译。纯文本没有时间轴，不能作为字幕输入。
+
+### 使用已缓存模型，仅识别原文
+
+```sh
+uv run --no-sync subtitle run "videos/interview.mp4" \
+  --source en --offline --original-only -o output/source-only
+```
+
+`--offline` 只控制 ASR 和对齐模型的下载，不会关闭翻译请求。与 `--original-only` 一起使用，并确保模型已在本机，可以仅在本地完成原文识别。`--original-only` 是常规中英配套输出的显式例外，不能与 `--also` 同时使用。
+
+自行管理权重时，可以指定本地模型目录：
+
+```sh
+uv run --no-sync subtitle run "audio/recording.wav" \
+  --source en --offline --original-only \
+  --asr-model "/models/Qwen3-ASR-1.7B" \
+  --aligner "/models/Qwen3-ForcedAligner-0.6B" \
+  -o output/source-only
+```
+
+### 处理一组指定文件
+
+每次 CLI 任务接受一个输入。可以通过顺序循环，让每个录音使用独立的默认输出目录和缓存：
+
+```sh
+(
+  for input in "videos/lesson 1.mp4" "videos/lesson 2.mkv"; do
+    uv run --no-sync subtitle run "$input" --source en --format srt,vtt || exit "$?"
+  done
+)
+```
+
+文件主名称相同时，应分别指定输出目录或名称。同一输出目录不能被多个任务同时写入。
+
+## 翻译配置
+
+参考 [examples/config.example.toml](../examples/config.example.toml)。默认配置文件为 `~/.config/subtitle-cli/config.toml`，也可以用 `--config /path/to/config.toml` 指定。设置了 `XDG_CONFIG_HOME` 时，默认路径为 `$XDG_CONFIG_HOME/subtitle-cli/config.toml`。
+
+```toml
+[llm]
+base_url = "http://127.0.0.1:8000/v1"
+model = "your-model-name"
+workers = 1
+json_mode = true
+# qwen_thinking = false
+```
+
+服务需在 `<base_url>/chat/completions` 实现 Chat Completions API。`base_url` 填 API 根地址，保留服务要求的 `/v1` 或网关前缀。支持 HTTP 和 HTTPS，不接受 URL 内的账号信息、查询参数或片段。
+
+| `[llm]` 设置 | 默认值 | 用途 |
+| --- | --- | --- |
+| `base_url` | 必填 | Chat Completions API 根地址 |
+| `model` | 必填 | 服务端接受的模型名称 |
+| `api_key` | 未设置 | 可选 Bearer 凭据，建议通过环境变量提供 |
+| `workers` | `1` | 同时翻译的批次数，整数 `1` 至 `4` |
+| `json_mode` | `true` | 请求 `response_format: {type: "json_object"}`；服务不支持时可关闭 |
+| `qwen_thinking` | 未设置 | 设置后发送 `chat_template_kwargs.enable_thinking`，仅用于支持该参数的服务 |
+
+以下非空环境变量优先于同名 TOML 配置：
+
+```sh
+export SUBTITLE_LLM_BASE_URL="http://127.0.0.1:8000/v1"
+export SUBTITLE_LLM_MODEL="your-model-name"
+# 需要鉴权时，通过终端环境或密钥管理工具设置 SUBTITLE_LLM_API_KEY。
+```
+
+翻译会向该地址发送字幕文本、时间信息、相邻对话和提供的术语上下文，不上传视频或音频。本机可访问的本地 LLM 可以让翻译也留在本机；远程服务需要网络连接，即使使用了 `run --offline`。浏览器编辑、格式转换和字幕校验不会调用 LLM。
+
+每条译文保留源字幕的顺序及毫秒级边界。翻译使用相邻对话理解上下文，同时保证一条输入对应一条输出。系统会校验模型回复、重试暂时性失败并缓存成功的批次。翻译最终失败时，任务会报错，不会把未翻译的原文伪装成目标语言字幕。交付前仍应检查人名、金额、单位、否定语义和专业术语。
+
+## 全部命令与参数
+
+### 全局选项
+
+```text
+subtitle --help
+subtitle --version
+subtitle COMMAND --help
+```
+
+全局及每个子命令均支持 `-h`、`--help`。全局 `--version` 输出当前安装的包版本。
+
+### `run`
+
+```text
+subtitle run INPUT [共用选项] [识别选项]
+```
+
+`INPUT` 为视频或音频路径。含空格的路径需要加引号。
+
+### `run` 与 `translate` 共用选项
+
+| 选项 | 默认值 | 含义 |
+| --- | --- | --- |
+| `-o DIR`、`--output DIR` | 当前目录下的 `<name>.subtitles` | 输出文件和断点缓存目录 |
+| `--name STEM` | 输入文件主名称 | 输出文件主名称，不能包含目录路径 |
+| `--format LIST` | `srt` | 小写格式名，以逗号分隔：`srt,vtt,txt`；重复项会去重 |
+| `--also CODE` | 无 | 额外语言，可重复指定 |
+| `--config PATH` | 用户默认配置路径 | 翻译 TOML 配置文件 |
+| `--context TEXT` | 空 | 本次录音相关的简短人名和术语 |
+
+### `run` 专用识别选项
+
+| 选项 | 默认值 | 含义 |
+| --- | --- | --- |
+| `--source CODE` | `auto` | 口语语言，支持 `auto` 或下表中的十个代码 |
+| `--asr-model ID_OR_DIR` | `Qwen/Qwen3-ASR-1.7B` | Hugging Face 模型 ID 或本地目录 |
+| `--aligner ID_OR_DIR` | `Qwen/Qwen3-ForcedAligner-0.6B` | Hugging Face 对齐模型 ID 或本地目录 |
+| `--audio-track N` | `0` | 音轨序号，从 0 开始，不能为负数 |
+| `--duration SECONDS` | 完整媒体 | 正数且有限的秒数，只处理开头 N 秒 |
+| `--replace OLD=NEW` | 无 | 已知 ASR 拼写修正，支持重复指定，两侧均需非空 |
+| `--offline` | 关闭 | 要求 ASR 与对齐权重已在本地可用 |
+| `--original-only` | 关闭 | 跳过翻译配置，仅输出原语言字幕 |
+
+`--duration` 没有配套的开始位置参数。处理中间片段时，先制作独立媒体片段，再以该片段的零点作为字幕时间起点。
+
+### `translate`
+
+```text
+subtitle translate INPUT --source CODE [共用选项]
+```
+
+`INPUT` 为 UTF-8 `.srt` 或 `.vtt` 文件。必须指定 `--source`，且不支持 `auto`。上面的共用选项均可使用；`--offline`、`--duration`、`--replace`、`--original-only` 等识别选项不可使用。
+
+未指定 `--name` 时，会去除输入主名称末尾的源语言后缀：`episode.en.srt --source en` 的输出主名称为 `episode`；`episode.draft.en.srt` 对应 `episode.draft`。显式提供的 `--name` 优先。
+
+### `convert`
+
+```text
+subtitle convert INPUT OUTPUT
+```
+
+输入为 UTF-8 SRT 或 WebVTT，输出扩展名选择 `.srt`、`.vtt` 或 `.txt`。SRT/VTT 转换保留时间轴；纯文本每条字幕输出一行，合并条目内换行，不含时间码。转换不会翻译或识别语音。输入和输出不能指向同一个文件。
+
+```sh
+uv run --no-sync subtitle convert examples/sample.en.srt output/sample.en.vtt
+uv run --no-sync subtitle convert examples/sample.zh.srt output/sample.zh.txt
+```
+
+### `check`
+
+```text
+subtitle check TRACK [TRACK ...]
+```
+
+每个轨道都必须是合法的 UTF-8 SRT 或 WebVTT。命令会拒绝空字幕、非法或非正的时间区间、顺序错误和重叠。输入多个轨道时，完整且有序的 `(开始, 结束)` 时间列表必须完全一致，包括字幕条数。
+
+```sh
+uv run --no-sync subtitle check examples/sample.en.srt examples/sample.zh.srt
+```
+
+标准输出中每个轨道对应一行 JSON：
+
+```json
+{"file": "examples/sample.en.srt", "cues": 2, "layout": 0, "fast": 0, "brief": 0}
+```
+
+数值表示符合以下固定提示条件的字幕条数：
+
+| 字段 | 计数条件 |
+| --- | --- |
+| `layout` | 超过两行、任一行超过 42 显示列，或显示时长超过 6,500 毫秒 |
+| `fast` | 总文本宽度超过每秒 24 显示列 |
+| `brief` | 显示时长不足 830 毫秒 |
+
+全角汉字通常占两显示列。一条字幕可能同时计入多个类别。**这三个字段属于提示，不会让命令以非零状态退出**；时间轴非法或多轨时间不一致才会失败。脚本应等待最终退出码，前一个轨道输出正常后，后一个仍可能校验失败。
+
+严格交付检查请在 Studio 的 **Quality check** 中选择交付规范。自定义规范和导出阻断属于浏览器功能，CLI 的 `check` 没有规范或严格模式参数。
+
+### `languages`
+
+```sh
+uv run --no-sync subtitle languages
+```
+
+以制表符分隔输出语言代码和英文名称：
+
+| 代码 | 语言 | 代码 | 语言 |
+| --- | --- | --- | --- |
+| `zh` | 中文 | `en` | 英语 |
+| `ja` | 日语 | `ko` | 韩语 |
+| `es` | 西班牙语 | `fr` | 法语 |
+| `de` | 德语 | `it` | 意大利语 |
+| `pt` | 葡萄牙语 | `ru` | 俄语 |
+
+这些代码用于 `--source` 和 `--also`。中文语音识别结果和翻译生成的中文使用简体；已有中文源字幕保留提供的原文。识别与翻译质量取决于录音和模型；扩展到另一种语言前，请用真实素材验收。
+
+### `studio`
+
+```text
+subtitle studio [--media PATH] [--en PATH --zh PATH]
+                [--alignment PATH] [--title TEXT] [--port NUMBER]
+```
+
+| 选项 | 默认值 | 含义 |
+| --- | --- | --- |
+| `--media PATH` | 无 | 由本地服务加载、浏览器可播放的视频或音频 |
+| `--en PATH` | 无 | 英文 UTF-8 SRT 或 VTT |
+| `--zh PATH` | 无 | 中文 UTF-8 SRT 或 VTT |
+| `--alignment PATH` | 无 | 同一媒体对应的本地 ASR `transcript.json`，用于单词时间 |
+| `--title TEXT` | 编辑器默认值 | 项目标题 |
+| `--port NUMBER` | `8765` | `1` 至 `65535` 的端口 |
+
+`--en` 和 `--zh` 必须成对提供，或都不提供；提供的两轨时间必须完全一致。不提供时，在编辑器中使用 **Open files**。
+
+```sh
+uv run --no-sync subtitle studio \
+  --media "videos/interview-preview.mp4" \
+  --en output/interview/interview.en.srt \
+  --zh output/interview/interview.zh.srt \
+  --title "Interview — English / Chinese" --port 8765
+```
+
+打开 **http://127.0.0.1:8765**。服务绑定本机回环地址，请使用 `127.0.0.1` 及所选端口。保持终端运行，以 **Ctrl+C** 停止。需要可选中的原文单词时间时，追加 `--alignment output/interview/.state/asr/<job>/transcript.json`，把 `<job>` 换为实际缓存目录；该 transcript 必须与媒体、处理时长和时间零点对应。
+
+由服务加载媒体后，可以使用 FFmpeg 波形和画面分析。MKV 或媒体编码无法在浏览器播放时，可制作保持同一时间轴的 H.264/AAC 预览：
+
+```sh
+ffmpeg -nostdin -i "videos/interview.mkv" \
+  -c:v libx264 -crf 23 -preset fast -c:a aac \
+  -movflags +faststart "videos/interview-preview.mp4"
+```
+
+在 Studio 中可编辑共享时间轴上的双语文本、拆分、预览合并、撤回与重做。选择 **Below video** 可将字幕放到画面外，使用 **Quality check** 逐项审校。**Export** 导出配套字幕 ZIP。便携项目副本保留字幕、术语表、规范、批注和审阅版本；媒体仍为独立文件。通过 **Open files → Open project copy** 重新打开项目 JSON。CLI 的 `translate` 不接受项目 JSON。
+
+## 输出文件与断点续跑
+
+英文媒体使用 `--name interview --format srt,vtt -o output/interview` 时生成：
+
+```text
+output/interview/
+  interview.en.srt
+  interview.zh.srt
+  interview.en.vtt
+  interview.zh.vtt
+  interview.qa.json
+  .state/
+    lock
+    asr/<job>/transcript.json
+    asr/<job>/0001.json
+    translations/<batch>.json
+```
+
+缓存内部布局属于实现细节，需要续跑时请保留整个目录。已有字幕翻译只有翻译缓存，没有 ASR transcript。西班牙语来源会额外生成 `interview.es.srt` 和 `.vtt`；每种 `--also` 语言都会生成全部请求格式的文件。纯文本同样使用 `<name>.<语言>.txt`。
+
+`*.qa.json` 包含源语言、每轨条数、可获得的媒体时长，以及各轨 `layout`、`fast`、`brief` 提示对应的字幕序号，从 1 开始。它还记录原文拼写替换和已移除的无时间戳上下文回声词数量。这与 Studio 按交付规范生成的报告是两种报告。
+
+相同命令、相同输出目录重新运行，会复用已完成的识别片段和翻译批次。完整识别结果的复用要求任务签名匹配，签名包括媒体绝对路径、文件大小和修改时间、源语言选项、模型与对齐器、上下文、音轨和处理时长。修改这些条件可能开始新的识别任务。新输出目录有独立缓存。翻译缓存则与实际字幕内容、上下文、目标语言、服务地址、模型和提示设置有关。
+
+修改 `--format` 可以复用识别结果。修改 `--replace` 保留原始识别缓存，但可能改变字幕切分并重新翻译。修改服务地址或模型时，不会复用其他模型的译文。需要断点续跑或追溯单词时间时，请保留 `.state`。Hugging Face 模型权重通常另外保存在 `~/.cache/huggingface/hub`。
+
+成功重跑会直接替换同名输出文件，不弹出确认。需要保留旧版本时，请使用新目录或新 `--name`。每个文件单独原子写入，但整组文件不是一次文件系统事务。生成的字幕路径写入标准输出，进度和错误写入标准错误。
+
+## 提取内嵌字幕
+
+视频已有文本字幕轨时，可以先用 FFmpeg 查看并提取，再翻译提取的文件：
+
+```sh
+mkdir -p output
+
+ffprobe -v error -select_streams s \
+  -show_entries stream=index,codec_name:stream_tags=language,title \
+  -of json "videos/episode.mkv"
+
+ffmpeg -nostdin -i "videos/episode.mkv" \
+  -map 0:s:0 -c:s srt "output/episode.en.srt"
+
+uv run --no-sync subtitle translate output/episode.en.srt \
+  --source en -o output/episode-translated
+```
+
+提取前请确保输出目录已创建。`0:s:0` 表示第一条字幕轨，是从 0 开始的字幕轨序号，并非 ffprobe 显示的绝对 `stream.index`。应选中实际需要的语言。PGS、VobSub 等图片字幕需要在 CLI 外另行 OCR，本工具没有内嵌提取或 OCR 参数。
+
+## 退出码与故障排查
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 成功，包括带排版提示的 `check` |
+| `1` | 输入、时间轴、模型、翻译、文件或子进程失败 |
+| `2` | 命令用法错误，例如未知参数 |
+| `130` | 处理任务被中断，已完成的缓存仍保留 |
+
+Studio 的 Ctrl+C 属于正常服务关闭。将处理命令接入脚本时，应保留并检查退出码。
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 提示 “Configure [llm] base_url and model” | 配置 TOML 或环境变量；只做原文识别时使用 `run --original-only` |
+| `--offline` 下找不到模型 | 指定完整本地模型目录，或在允许下载时先运行一次 |
+| “Local ASR could not initialize” / “No Metal device” | 检查 GPU 访问权限与 MLX 运行环境；沙箱或无图形会话可能无法访问 Metal，重装权重不能解决 GPU 权限问题 |
+| 翻译 HTTP 或连接错误 | 核对地址、模型、鉴权和网络，用相同输出目录重跑 |
+| 服务拒绝 JSON 或 thinking 参数 | 必要时设置 `json_mode = false`；仅在支持时设置 `qwen_thinking` |
+| 短片识别成错误语言 | 显式指定正确的 `--source` |
+| 音轨选择失败 | 用 `ffprobe` 检查，使用有效且从 0 开始的 `--audio-track` |
+| 提示 “Another run is writing” | 等待正在运行的任务，或换输出目录；不要删除运行中的锁 |
+| 时间轴不一致或重叠校验失败 | 修复源时间轴，或重新选择正确配套的两份文件 |
+| 过长字幕仍通过 `check` | 检查提示数量并审校对应条目，交付前使用 Studio 的规范检查 |
+| 浏览器视频不显示 | 制作浏览器兼容的预览文件，通过 `--media` 加载 |
+| 端口被占用 | 用其他 `--port` 启动，并打开对应 `127.0.0.1` 地址 |
+
+可复用的 Agent 工作流见[仓库技能](../skills/subtitle-studio/SKILL.md)。浏览器编辑和交付流程见[英文 README](../README.md) 与[中文 README](../README.zh-CN.md)。
