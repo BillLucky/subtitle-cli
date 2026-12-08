@@ -165,6 +165,15 @@ python3 scripts/batch_subtitles.py manifest.json \
 
 运行前需配置翻译端点。`--offline` 只限制 ASR 模型下载，不限制翻译服务。重跑同一清单可跳过已通过时间轴校验的配套字幕，失败时停在该视频并保留缓存。仍应阅读每个 `.qa.json`；时间轴校验成功不代表阅读速度与译文已经验收。
 
+`queue.log` 通常仅在切换视频时更新，当前视频的详细进度在它的 `process.log`。如果队列以后台进程运行，并在输出目录写有 `queue.pid`，可另启单一日志汇集器：
+
+```sh
+python3 scripts/follow_batch_logs.py /path/to/subtitles
+tail -F /path/to/subtitles/live.log
+```
+
+汇集器从当前日志末尾开始，不重放之前所有内容；每条新增日志附上本地时间和视频名。队列退出后，它会写入完成数量并自行退出。
+
 ## 翻译配置
 
 参考 [examples/config.example.toml](../examples/config.example.toml)。默认配置文件为 `~/.config/subtitle-cli/config.toml`，也可以用 `--config /path/to/config.toml` 指定。设置了 `XDG_CONFIG_HOME` 时，默认路径为 `$XDG_CONFIG_HOME/subtitle-cli/config.toml`。

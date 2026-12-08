@@ -27,7 +27,7 @@ python3 /path/to/subtitle-studio/scripts/subtitle.py --help
 1. 用户已有 SRT/VTT：用 `translate --source en|zh|其他代码`，保留原时间轴。只有转换格式时才用 `convert`。
 2. 用户要提取媒体里的现成字幕：先用 `ffprobe` 查看字幕流及语言，再用 FFmpeg 显式选中合适的文字字幕流导出 SRT，然后走 `translate`。具体命令见手册[提取内嵌字幕](../../docs/cli.zh-CN.md#提取内嵌字幕)。CLI 没有 `extract` 子命令；图片字幕和烧录在画面中的字幕不能靠此步骤变成文字，需另做 OCR，或改走音轨识别并说明来源。
 3. 无可用字幕或用户要重新识别对白：用 `run`。先检查音轨，正确设置从 0 开始的 `--audio-track`。已知语言就用 `--source`；不确定时用默认 `auto`。先 `--duration 60` 试跑，再在另一目录处理全片。
-4. 用户选择多个文件：逐个执行，每个输入分配独立输出目录，路径全部正确引用；同名媒体要加目录或唯一名字区分。CLI 当前一次处理一个文件。本机 ASR 顺序运行。长期任务可用仓库中的 `scripts/batch_subtitles.py`，以 JSON 清单按顺序调用本技能包装器，在输出目录生成 `commands.txt`、各视频 `process.log` 和 `status.json`；先用 `--dry-run` 核对命令。
+4. 用户选择多个文件：逐个执行，每个输入分配独立输出目录，路径全部正确引用；同名媒体要加目录或唯一名字区分。CLI 当前一次处理一个文件。本机 ASR 顺序运行。长期任务可用仓库中的 `scripts/batch_subtitles.py`，以 JSON 清单按顺序调用本技能包装器，在输出目录生成 `commands.txt`、各视频 `process.log` 和 `status.json`；先用 `--dry-run` 核对命令。队列运行时可用 `scripts/follow_batch_logs.py OUTPUT_DIR` 将逐视频日志汇集到 `live.log`，供 `tail -F` 查看。
 
 普通媒体任务不默认为飞书妙记、Echo 口播剪辑或宣传片制作；明确要求这些工作流时再转用相应技能。
 

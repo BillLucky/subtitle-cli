@@ -165,6 +165,15 @@ python3 scripts/batch_subtitles.py manifest.json \
 
 Configure translation first. Here `--offline` only requires cached ASR models; translation still uses the configured endpoint. Repeating the command skips pairs that pass timeline validation and resumes after a failure. Check each `.qa.json` as well: valid timelines alone do not certify reading speed or translation quality.
 
+`queue.log` normally updates only when the batch moves to another video. Each current job writes detailed progress to its own `process.log`. For a detached batch that records `queue.pid` in the output directory, start a single log follower:
+
+```sh
+python3 scripts/follow_batch_logs.py /path/to/subtitles
+tail -F /path/to/subtitles/live.log
+```
+
+It starts at the current end of each log, prefixes new lines with local time and job name, and exits with a completion count when the batch process exits.
+
 ## Translation configuration
 
 Start from [examples/config.example.toml](../examples/config.example.toml). Save a configuration at `~/.config/subtitle-cli/config.toml`, or pass `--config /path/to/config.toml`. When `XDG_CONFIG_HOME` is set, the default path is `$XDG_CONFIG_HOME/subtitle-cli/config.toml`.
