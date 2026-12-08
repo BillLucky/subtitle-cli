@@ -58,6 +58,27 @@ class SubtitleTests(unittest.TestCase):
         validate(cues, 12_000)
         self.assertFalse(quality(cues)["layout"])
 
+    def test_overlong_aligned_word_at_end_of_media_is_bounded(self):
+        transcript = {
+            "language": "en",
+            "duration_ms": 15_000,
+            "parts": [
+                {
+                    "start": 0,
+                    "end": 15,
+                    "text": "Bye bye.",
+                    "words": [
+                        {"text": "Bye", "start": 0, "end": 9.44},
+                        {"text": "bye", "start": 9.44, "end": 9.44},
+                    ],
+                }
+            ],
+        }
+        cues = segment(transcript)
+        self.assertEqual(" ".join(cue.text for cue in cues), "Bye bye.")
+        self.assertLessEqual(cues[0].end - cues[0].start, 6_500)
+        validate(cues, transcript["duration_ms"])
+
     def test_cjk_wrap_preserves_text(self):
         text = "我们每个月都把营业收入和成本分开记录，每个月都会计算广告支出。"
         wrapped = wrap(text, "zh", lexical=False)

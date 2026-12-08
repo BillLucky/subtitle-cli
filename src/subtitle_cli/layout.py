@@ -285,14 +285,17 @@ def cut_cues(
                 raw = pattern.sub(lambda _: replacement, raw)
             if display_width(raw) > LINE_WIDTH * 2 + 1:
                 break
-            if last.end - start > MAX_DURATION:
+            # An aligner can stretch an isolated word across trailing silence.
+            # Give that word a bounded cue without moving the next word.
+            last_end = min(last.end, start + MAX_DURATION) if j == i + 1 else last.end
+            if last_end - start > MAX_DURATION:
                 break
             raw = chinese_converter().convert(raw) if lang == "zh" else raw
             if not wrap(raw, lang, lexical=False):
                 continue
             following = words[j] if j < len(words) else None
-            gap = (following.start - last.end) if following else 0
-            end = max(start + 1, last.end)
+            gap = (following.start - last_end) if following else 0
+            end = max(start + 1, last_end)
             if following:
                 if following.start <= start:
                     continue
