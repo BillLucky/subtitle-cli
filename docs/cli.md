@@ -150,6 +150,21 @@ The CLI accepts one input per job. A sequential shell loop gives each recording 
 
 Use distinct output names for files that share a filename stem. Jobs writing to the same output directory cannot run concurrently.
 
+For longer local jobs, `scripts/batch_subtitles.py` reads a JSON manifest and runs one `subtitle run` job at a time. It records all commands, per-video logs, and status files. Each manifest item needs an absolute `input` path, a unique output `name`, and a `source` language:
+
+```json
+[{"input": "/path/to/video.mp4", "name": "lesson-01", "source": "en"}]
+```
+
+```sh
+python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --offline --dry-run
+python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --offline
+```
+
+Configure translation first. Here `--offline` only requires cached ASR models; translation still uses the configured endpoint. Repeating the command skips pairs that pass timeline validation and resumes after a failure. Check each `.qa.json` as well: valid timelines alone do not certify reading speed or translation quality.
+
 ## Translation configuration
 
 Start from [examples/config.example.toml](../examples/config.example.toml). Save a configuration at `~/.config/subtitle-cli/config.toml`, or pass `--config /path/to/config.toml`. When `XDG_CONFIG_HOME` is set, the default path is `$XDG_CONFIG_HOME/subtitle-cli/config.toml`.

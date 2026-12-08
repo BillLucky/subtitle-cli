@@ -97,6 +97,12 @@ class SubtitleTests(unittest.TestCase):
         reordered = '{"translations":[{"id":2,"text":"二"},{"id":1,"text":"一"}]}'
         self.assertEqual(parse_response(reordered, [1, 2]), ["一", "二"])
 
+    def test_translation_accepts_a_single_fenced_json_object(self):
+        fenced = '```json\n{"translations":[{"id":8,"text":"一，"}]}\n```'
+        self.assertEqual(parse_response(fenced, [8]), ["一，"])
+        with self.assertRaises(TranslationResponseError):
+            parse_response("Explanation\n" + fenced, [8])
+
     def test_long_translation_gets_rewritten_without_moving_cue(self):
         cues = [Cue(120, 4100, "Advertising went up, and there is still no profit.")]
         settings = {"base_url": "http://localhost/v1", "model": "example"}

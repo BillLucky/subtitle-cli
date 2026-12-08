@@ -138,7 +138,7 @@ def request(settings: dict, messages: list[dict], limit: int) -> str:
 
 def parse_response(content: str, ids: list[int]) -> list[str]:
     try:
-        rows = json.loads(content)["translations"]
+        rows = decode_json_object(content)["translations"]
         if not isinstance(rows, list) or len(rows) != len(ids):
             raise ValueError
         by_id = {}
@@ -155,6 +155,19 @@ def parse_response(content: str, ids: list[int]) -> list[str]:
         raise TranslationResponseError(
             "LLM output does not match the requested cue IDs and text fields"
         ) from None
+
+
+def decode_json_object(content: str) -> dict:
+    """Accept JSON, including a sole Markdown JSON fence from local models."""
+    clean = content.strip()
+    if clean.startswith("```json\n") and clean.endswith("\n```"):
+        clean = clean[len("```json\n") : -len("\n```")]
+    elif clean.startswith("```\n") and clean.endswith("\n```"):
+        clean = clean[len("```\n") : -len("\n```")]
+    value = json.loads(clean)
+    if not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return value
 
 
 def shorten(settings: dict, target: str, payload: dict, draft: str) -> str | None:
@@ -182,7 +195,7 @@ def shorten(settings: dict, target: str, payload: dict, draft: str) -> str | Non
     for attempt in range(2):
         try:
             content = request(settings, messages, 900 if attempt else 700)
-            variants = json.loads(content)["variants"]
+            variants = decode_json_object(content)["variants"]
             if not isinstance(variants, list):
                 continue
             for text in variants:

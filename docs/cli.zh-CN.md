@@ -150,6 +150,21 @@ uv run --no-sync subtitle run "audio/recording.wav" \
 
 文件主名称相同时，应分别指定输出目录或名称。同一输出目录不能被多个任务同时写入。
 
+较长的本地任务可以使用仓库附带的 `scripts/batch_subtitles.py`。它读取 JSON 清单，按顺序为每个媒体执行一次 `subtitle run`，并记录命令、日志与状态；`--dry-run` 只生成命令清单。清单元素包含绝对路径 `input`、唯一文件主名 `name`、源语言 `source`。示例：
+
+```json
+[{"input": "/path/to/video.mp4", "name": "lesson-01", "source": "en"}]
+```
+
+```sh
+python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --offline --dry-run
+python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --offline
+```
+
+运行前需配置翻译端点。`--offline` 只限制 ASR 模型下载，不限制翻译服务。重跑同一清单可跳过已通过时间轴校验的配套字幕，失败时停在该视频并保留缓存。仍应阅读每个 `.qa.json`；时间轴校验成功不代表阅读速度与译文已经验收。
+
 ## 翻译配置
 
 参考 [examples/config.example.toml](../examples/config.example.toml)。默认配置文件为 `~/.config/subtitle-cli/config.toml`，也可以用 `--config /path/to/config.toml` 指定。设置了 `XDG_CONFIG_HOME` 时，默认路径为 `$XDG_CONFIG_HOME/subtitle-cli/config.toml`。
