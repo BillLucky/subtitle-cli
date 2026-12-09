@@ -8,6 +8,8 @@ Subtitle Studio 可以把视频、音频或已有字幕制作成时间轴完全�
 
 ## 安装与第一次运行
 
+运行 `uv sync --locked` 后，可用 `python3 scripts/install_global.py` 安装全局短命令。脚本把当前仓库的可执行文件链接到 `~/.local/bin/subtitle`，遇到同名的其他文件会停止。确保 `~/.local/bin` 在 `PATH` 中，即可在任意目录运行；更新仓库后重新执行 `uv sync --locked`。
+
 以下命令在仓库根目录执行。示例使用 `uv run --no-sync subtitle`；激活项目虚拟环境后，可以直接使用等价的 `subtitle` 命令。
 
 ```sh
@@ -41,6 +43,21 @@ uv run --no-sync subtitle run "videos/interview.mp4" \
 uv run --no-sync subtitle run "videos/interview.mp4" \
   --source en --format srt,vtt -o output/interview
 ```
+
+## 自动处理单文件或文件夹
+
+```sh
+subtitle video.mp4
+subtitle /path/to/videos --offline
+subtitle lesson.en.srt
+subtitle make video.mp4 --source en --config /path/to/config.toml
+```
+
+`subtitle INPUT` 等同于 `subtitle make INPUT`。媒体默认由本地 ASR 自动识别语言，也可用 `--source` 指定。字幕文件需有 `.en.srt`、`.zh.vtt` 等语言后缀；没有时显式指定 `--source CODE`。文件夹递归扫描、逐个顺序处理。同目录下媒体与同名的语言标记字幕并存时，优先用已有字幕。
+
+单文件默认输出到旁边的 `<文件主名>.subtitles`；文件夹默认输出到旁边的 `<文件夹名>.subtitles`，保留相对路径。`-o DIR` 可以指定输出根目录。每项生成独立的 `.en.srt`、`.zh.srt`、QA 报告和 `.source.json`。同一源路径、大小、修改时间、处理参数、所需格式和中英时间码都匹配时重跑会跳过；切换翻译服务或人工复核后可用 `--force` 强制重做。缓存仍保留在输出目录。
+
+`make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner` 和 `--audio-track`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。需要更细的控制时继续使用 `run`、`translate`。
 
 ## 选择工作流
 

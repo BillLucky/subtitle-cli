@@ -6,6 +6,8 @@
 
 [完整 CLI 手册](docs/cli.zh-CN.md) · [English CLI handbook](docs/cli.md) · [可运行样例](examples/README.md) · [本地技能安装](docs/skills.md)
 
+在仓库执行 `uv sync --locked` 后，运行一次 `python3 scripts/install_global.py`，即可在任意目录使用 `subtitle video.mp4` 或 `subtitle /path/to/videos`。文件夹按顺序逐个处理，默认输出独立的中英 SRT。详细输入选择和产物目录见 [自动文件/文件夹工作流](docs/cli.zh-CN.md#自动处理单文件或文件夹)。
+
 ![字幕工作台的视频预览、音频波形与中英双语编辑区](docs/images/studio.png)
 
 ## 打开编辑器

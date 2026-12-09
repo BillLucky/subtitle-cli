@@ -8,6 +8,8 @@ This handbook describes the implemented CLI. Use the browser editor for delivery
 
 ## Setup and first run
 
+For a global command linked to this checkout, run `python3 scripts/install_global.py` after syncing. The installer uses `~/.local/bin/subtitle` and refuses to replace an unrelated file. With `~/.local/bin` on `PATH`, invoke `subtitle` from any working directory. The link points to this checkout's virtual environment; keep the checkout in place and run `uv sync --locked` after updates.
+
 Run these commands from the repository root. The examples use `uv run --no-sync subtitle`; after activating the project's virtual environment, `subtitle` is equivalent.
 
 ```sh
@@ -41,6 +43,21 @@ The first run can download model weights. Review the one-minute result, then pro
 uv run --no-sync subtitle run "videos/interview.mp4" \
   --source en --format srt,vtt -o output/interview
 ```
+
+## Automatic file or folder workflow
+
+```sh
+subtitle video.mp4
+subtitle /path/to/videos --offline
+subtitle lesson.en.srt
+subtitle make video.mp4 --source en --config /path/to/config.toml
+```
+
+`subtitle INPUT` is shorthand for `subtitle make INPUT`. Media uses local ASR with source language detection (`auto`) unless you specify `--source`. A subtitle file needs a recognized final language suffix such as `.en.srt` or `.zh.vtt`; otherwise specify `--source CODE`. Folder inputs are scanned recursively and processed sequentially. When a media file and a matching language-marked subtitle have the same base name in one directory, the subtitle is preferred.
+
+For a single file, output defaults to a sibling `<input-stem>.subtitles` directory. For a folder, output defaults to a sibling `<folder-name>.subtitles` directory, preserving relative subfolders. Use `-o DIR` to choose an output root. Each output includes independent `.en.srt` and `.zh.srt`, a QA report, and a `.source.json` stamp. Rerunning with the same input and output skips a pair only when its source path, size, modification time, processing options, requested formats, and matching timecodes still agree. Use `--force` to regenerate it after changing the translation service or reviewing a result. Cache state remains in each output directory.
+
+`make` supports `--source`, `--config`, `--context`, `--offline`, `--also`, `--format`, `--asr-model`, `--aligner`, and `--audio-track`; SRT must be included in `--format`. Folder output must be outside the input folder. `--offline` only restricts ASR model downloads; translation still calls the configured endpoint. The lower-level `run` and `translate` commands remain available for precise control.
 
 ## Choose a workflow
 

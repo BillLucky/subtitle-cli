@@ -14,6 +14,8 @@ uv sync --locked
 uv sync --locked --extra mlx
 ```
 
+Install the terminal command once with `python3 scripts/install_global.py`. It links this checkout's `subtitle` executable into `~/.local/bin`, without replacing another command. With that directory on `PATH`, `subtitle video.mp4` and `subtitle /path/to/folder` work from any directory. The explicit form is `subtitle make INPUT`; detailed routing is in the CLI handbook.
+
 Link the tracked skill into Codex's local skill directory:
 
 ```sh

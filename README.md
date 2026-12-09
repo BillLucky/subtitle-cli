@@ -6,6 +6,8 @@ Generate synchronized English and Simplified Chinese subtitles, then review both
 
 [CLI handbook](docs/cli.md) · [中文 CLI 手册](docs/cli.zh-CN.md) · [Runnable examples](examples/README.md) · [Local Codex skill](docs/skills.md)
 
+For a short command available from any directory, run `python3 scripts/install_global.py` once after `uv sync --locked`. Then use `subtitle video.mp4` or `subtitle /path/to/videos`; the CLI processes folder inputs one file at a time and creates separate English and Chinese SRT files. It uses locally cached ASR weights with `--offline` and the configured translation endpoint. See the [automatic workflow](docs/cli.md#automatic-file-or-folder-workflow) for routing and output details.
+
 ![Subtitle Studio showing video playback, waveform, and paired caption editing](docs/images/studio.png)
 
 ## Open the editor

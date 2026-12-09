@@ -251,6 +251,22 @@ def parser() -> argparse.ArgumentParser:
     )
     existing.add_argument("--source", choices=LANGUAGES, required=True)
 
+    automatic = sub.add_parser(
+        "make", help="Create paired subtitles for one file or a folder sequentially"
+    )
+    automatic.add_argument("input", type=Path)
+    automatic.add_argument("-o", "--output", type=Path)
+    automatic.add_argument("--source", choices=["auto", *LANGUAGES], default="auto")
+    automatic.add_argument("--format", type=select_formats, default=["srt"])
+    automatic.add_argument("--also", action="append", choices=LANGUAGES, default=[])
+    automatic.add_argument("--config", type=Path)
+    automatic.add_argument("--context", default="")
+    automatic.add_argument("--offline", action="store_true")
+    automatic.add_argument("--force", action="store_true")
+    automatic.add_argument("--asr-model", default=MODEL)
+    automatic.add_argument("--aligner", default=ALIGNER)
+    automatic.add_argument("--audio-track", type=int, default=0)
+
     convert = sub.add_parser(
         "convert", help="Convert UTF-8 SRT / WebVTT to SRT, VTT or plain text"
     )
@@ -279,9 +295,19 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     cli = parser()
-    args = cli.parse_args()
+    arguments = sys.argv[1:]
+    commands = {"run", "translate", "make", "convert", "check", "languages", "studio"}
+    if arguments and arguments[0] not in commands and not arguments[0].startswith("-"):
+        arguments = ["make", *arguments]
+    args = cli.parse_args(arguments)
     try:
-        if args.command == "studio":
+        if args.command == "make":
+            from .make import process
+
+            if args.audio_track < 0:
+                raise SubtitleError("--audio-track must be zero or greater")
+            process(args)
+        elif args.command == "studio":
             from .studio_server import serve
 
             serve(args)

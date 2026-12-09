@@ -20,6 +20,8 @@ python3 /path/to/subtitle-studio/scripts/subtitle.py --help
 
 将示例路径换成本技能的实际绝对路径。包装器会找到仓库的 `.venv/bin/subtitle`，保留当前目录、参数、环境和退出码。技能被单独复制时，设置 `SUBTITLE_CLI_PROJECT` 为仓库绝对路径。缺依赖时按提示在仓库执行 `uv sync --locked`；Apple Silicon 上做 ASR 再加 `--extra mlx`。不自动安装或下载模型。
 
+用户终端可在仓库运行 `python3 scripts/install_global.py`，把 `subtitle` 链接进 `~/.local/bin`。此后可用 `subtitle video.mp4`、`subtitle /path/to/folder` 或显式 `subtitle make INPUT`。简易入口默认逐文件处理、保留独立中英 SRT，按路径和文件名判断已有字幕；无源语言标记的独立 SRT/VTT 需加 `--source CODE`。详细参数见 CLI 手册。
+
 按当前任务阅读 [中文 CLI 手册](../../docs/cli.zh-CN.md) 或 [English CLI handbook](../../docs/cli.md)：参数、配置、缓存、批量示例和退出码以手册及当前 `--help` 为准。可运行样例在仓库 [examples](../../examples)。如果技能是复制安装，或用环境变量选择另一仓库，改从 `SUBTITLE_CLI_PROJECT` 指向的仓库读取 `docs/`、`examples/`，不要沿用上面的相对链接。
 
 ## 选择输入路线
