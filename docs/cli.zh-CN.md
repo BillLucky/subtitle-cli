@@ -446,6 +446,7 @@ Studio 的 Ctrl+C 属于正常服务关闭。将处理命令接入脚本时，�
 | 现象 | 处理方法 |
 | --- | --- |
 | 提示 “Configure [llm] base_url and model” | 配置 TOML 或环境变量；只做原文识别时使用 `run --original-only` |
+| 提示 “Cannot lay out speech near Ns” | 升级到最新版本。旧版本在异常 ASR token 无法换行时会失败；当前排版会拆分超长 token 并重新分布折叠的时间戳。用同一输出目录重跑可复用已缓存的转写稿 |
 | `--offline` 下找不到模型 | 指定完整本地模型目录，或在允许下载时先运行一次 |
 | “Local ASR could not initialize” / “No Metal device” | 检查 GPU 访问权限与 MLX 运行环境；沙箱或无图形会话可能无法访问 Metal，重装权重不能解决 GPU 权限问题 |
 | 翻译 HTTP 或连接错误 | 核对地址、模型、鉴权和网络，用相同输出目录重跑 |

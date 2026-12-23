@@ -1,37 +1,152 @@
 # Subtitle Studio
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [版本发布](https://github.com/BillLucky/subtitle-cli/releases)
+[English](README.md) · [简体中文](README.zh-CN.md) · [版本发布](https://github.com/BillLucky/subtitle-cli/releases) · [Apache-2.0](LICENSE)
 
-从音视频生成时间码一致的英语和简体中文字幕，再在本地浏览器里同步校对。CLI 也支持日语、韩语、西班牙语、法语、德语、意大利语、葡萄牙语和俄语。
-
-[完整 CLI 手册](docs/cli.zh-CN.md) · [English CLI handbook](docs/cli.md) · [可运行样例](examples/README.md) · [本地技能安装](docs/skills.md)
-
-在仓库执行 `uv sync --locked` 后，运行一次 `python3 scripts/install_global.py`，即可在任意目录使用 `subtitle video.mp4` 或 `subtitle /path/to/videos`。文件夹按顺序逐个处理，默认输出独立的中英 SRT。详细输入选择和产物目录见 [自动文件/文件夹工作流](docs/cli.zh-CN.md#自动处理单文件或文件夹)。
+本地双语字幕工作室：在 Apple Silicon 上用本机语音识别转写音视频，通过任意 Chat Completions 接口（包括本地 LLM）翻译成时间码一致的英语与简体中文字幕，再在浏览器波形编辑器里复听校对，并按交付规格检查后导出。
 
 ![字幕工作台的视频预览、音频波形与中英双语编辑区](docs/images/studio.png)
 
-## 打开编辑器
+## 主要能力
 
-安装 [uv](https://docs.astral.sh/uv/)，克隆仓库后运行：
+- **两份配套字幕，而不是叠在一轨里。** 每次处理都会输出 `<name>.en.srt` 和 `<name>.zh.srt`，两轨逐句时间码完全一致，可直接用于播放器、剪辑软件或 100LS 的学习语言/母语轨道。支持十种语言（`zh`、`en`、`ja`、`ko`、`es`、`fr`、`de`、`it`、`pt`、`ru`）；源语言不在中英文之内时，会额外保留原语言轨道。
+- **本地优先的语音识别。** Qwen3-ASR-1.7B 与 Qwen3-ForcedAligner-0.6B 通过 MLX 在 Apple Silicon 上运行。`--offline` 只使用已缓存权重，`--source` 可指定口语语言，`--source auto` 会按文件自动识别。
+- **自带翻译服务。** 既可接云端 Chat Completions API，也可接本机模型服务。配置一次写入 `~/.config/subtitle-cli/config.toml`，或用 `--config` 指定私有配置，或用环境变量覆盖。
+- **默认支持断点续跑。** 已完成的 ASR 分块与翻译批次缓存在 `.state/`。按 Ctrl+C 中断后，用同一命令、同一输出目录重跑即可接着做。
+- **面向真实批量任务。** `subtitle /path/to/folder` 会递归发现文件、逐个顺序处理，并跳过已完成的结果；`scripts/batch_subtitles.py` 提供清单队列、失败重试、单片状态文件与统一实时日志。
+- **校对与交付一站完成。** 波形试听、双轨同步改文字与时间码、拆分/合并预览、刷新后仍可撤销、术语表替换、行宽与读速检查、自定义交付规格、逐帧时间工具，以及基于文件的审阅交接。
+
+## 环境要求
+
+| 使用场景 | 需要 |
+| --- | --- |
+| 语音识别（`run`、`make`、`subtitle video.mp4`） | Apple Silicon 的 macOS、FFmpeg（`ffmpeg` 与 `ffprobe` 在 `PATH` 中），以及 `uv sync --locked --extra mlx` |
+| 编辑、翻译、转换或检查已有字幕 | Python 3.11+，执行 `uv sync --locked`；支持 macOS 与 Linux（CLI 使用 Unix 文件锁，不支持 Windows） |
+| 翻译 | 已配置的 Chat Completions 接口，可为本地或远端服务 |
+
+## 快速开始
+
+### 1. 安装
 
 ```sh
 git clone https://github.com/BillLucky/subtitle-cli.git
 cd subtitle-cli
-uv sync --locked
-uv run --no-sync subtitle studio
+uv sync --locked --extra mlx          # 只处理已有字幕时可不加 --extra mlx
+python3 scripts/install_global.py     # 将 ~/.local/bin/subtitle 链接到本仓库
+subtitle --version
 ```
 
-打开 [127.0.0.1:8765](http://127.0.0.1:8765)，点 **Open files**，选择一对时间码相同的 UTF-8 SRT 或 WebVTT 字幕。也可以选择音视频边听边校。
+`install_global.py` 创建的是指向本仓库 `.venv/bin/subtitle` 的符号链接，因此请保留这份仓库目录，更新代码后执行 `uv sync --locked`。如果 `~/.local/bin` 不在 `PATH` 中，请先加入，或在仓库内使用 `uv run --no-sync subtitle`。
 
-命令行预载音视频时，工作台可用 FFmpeg 生成波形：
+### 2. 配置翻译
+
+保存 `~/.config/subtitle-cli/config.toml`（或用 `--config` 指向私有配置）：
+
+```toml
+[llm]
+base_url = "http://127.0.0.1:8000/v1"   # API 根地址，会自动拼接 /chat/completions
+model = "your-served-model-name"
+workers = 2                             # 并行翻译批次数，1–4
+json_mode = true                        # 要求返回 JSON 对象
+# qwen_thinking = false                 # 仅当端点支持时启用
+```
+
+服务需实现 `POST <base_url>/chat/completions`。也可以使用本机模型，例如运行在 `http://127.0.0.1:8001/v1` 的 MLX 服务。需要鉴权时在环境中设置 `SUBTITLE_LLM_API_KEY`；`SUBTITLE_LLM_BASE_URL` 和 `SUBTITLE_LLM_MODEL` 会覆盖 TOML 中的同名配置。只做原文转写（`--original-only`）时无需翻译配置。
+
+### 3. 生成第一对字幕
 
 ```sh
-uv run --no-sync subtitle studio \
-  --media video.mp4 --en video.en.srt --zh video.zh.srt \
-  --title "我的视频"
+subtitle video.mp4                         # 自动识别语言，输出中英双轨 SRT
+subtitle video.mp4 --source en --offline   # 指定语言，仅用已缓存的 ASR 权重
+subtitle "/path/to/lessons"                # 逐个处理整个文件夹
 ```
 
-可用 `--port 8766` 指定端口。浏览器预览可用 H.264/AAC MP4、WebM 或 MP3。如果浏览器无法播放原始 MKV，可以先生成预览副本：
+处理长片前建议先做 60 秒预览，确认术语和译文质量。`run` 支持 `--duration`，而 `make` 和简写 `subtitle INPUT` 会处理整个输入：
+
+```sh
+subtitle run "videos/interview.mkv" --source en --duration 60 -o output/preview
+subtitle run "videos/interview.mkv" --source en --config /path/to/config.toml -o output/interview
+```
+
+每次处理都会同时生成质量报告：
+
+```text
+output/interview/
+  interview.en.srt      # 英文字幕轨
+  interview.zh.srt      # 简体中文字幕轨，时间码与英文一致
+  interview.qa.json     # 每轨的排版、读速、时长警告计数
+  .state/               # ASR 分块与翻译缓存，续跑时请保留
+```
+
+`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。
+
+## 常用场景
+
+| 目标 | 命令或选项 |
+| --- | --- |
+| 单个音视频生成中英双轨 | `subtitle video.mp4` 或 `subtitle make video.mp4` |
+| 整个文件夹按顺序处理、可续跑 | `subtitle "/path/to/videos" --offline --config /path/to/config.toml` |
+| 先看 60 秒预览 | `subtitle run video.mkv --source en --duration 60 -o output/preview` |
+| 翻译已有英文 SRT（保留原时间轴） | `subtitle translate episode.en.srt --source en -o output/episode` |
+| 其他源语言 | `subtitle run lesson.mp4 --source es` 或 `subtitle translate lesson.es.srt --source es` |
+| 增加目标语言 | 追加 `--also ja --also fr` |
+| 只输出原文轨，全程本地 | `subtitle run video.mp4 --source en --offline --original-only -o output/source` |
+| 转换字幕格式 | `subtitle convert episode.en.srt episode.en.vtt`（SRT、VTT、TXT） |
+| 校验两轨字幕 | `subtitle check episode.en.srt episode.zh.srt` |
+| 校对、修改并导出 | `subtitle studio --media video.mp4 --en episode.en.srt --zh episode.zh.srt` |
+| 查看语言代码 | `subtitle languages` |
+
+## 批量与长时间任务
+
+### 文件夹模式
+
+`subtitle "/path/to/videos" --config /path/to/config.toml --offline` 会递归扫描文件夹，按稳定顺序逐个处理。若媒体旁边有同名的语言标记字幕（如 `lesson.mp4` 与 `lesson.en.srt`），会优先翻译该字幕而不重复识别音轨。源文件路径、大小、修改时间、选项与两轨时间码都一致时，已完成的配对会被跳过；更换模型或配置后需要重做时加 `--force`。输出默认放在输入旁边的 `<input>.subtitles`，也可以用 `-o` 指定输入目录之外的位置。
+
+中途停止时，排除原因后用同一命令重跑：识别会从已完成的 ASR 分块继续，翻译会复用缓存的批次，已完成的文件自动跳过。在不再需要续跑之前，请保留每个输出目录中的 `.state/`。
+
+### 清单队列
+
+需要处理一批指定文件时，`scripts/batch_subtitles.py` 会逐个运行 `subtitle run`，记录实际命令，失败单片最多重试 3 次，遇到持续失败就停下，重跑时从断点继续。清单中每项需要绝对 `input` 路径、唯一且不含路径的 `name`，以及 `source` 语言代码（或 `auto`）：
+
+```json
+[
+  {"input": "/abs/path/lesson-01.mp4", "name": "lesson-01", "source": "en"},
+  {"input": "/abs/path/lesson-02.mp4", "name": "lesson-02", "source": "auto"}
+]
+```
+
+```sh
+# 先核对将要执行的命令
+python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --config /path/to/config.toml --offline --dry-run
+
+# 后台运行并防止 macOS 空闲休眠
+caffeinate -i nice -n 10 python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --config /path/to/config.toml --offline
+```
+
+- 批量文件：`commands.txt` 保存计划执行的命令；后台启动器还可以写入 `queue.pid` 和批次级 `queue.log`。
+- 单个视频文件：`<name>/process.log`、`<name>/status.json`、`<name>/<name>.qa.json`。
+- 输出目录中同时有 `manifest.json` 与 `queue.pid` 时，可以把所有日志合并成一个实时时间线：
+
+  ```sh
+  python3 scripts/follow_batch_logs.py /path/to/subtitles
+  tail -F /path/to/subtitles/live.log
+  ```
+
+- `--offline` 只限制 ASR 模型下载，翻译仍会请求配置的接口。
+- 续跑只需对同一清单、同一输出目录重跑。已有中英字幕且通过 `check` 的视频会被跳过。
+- `check` 只验证结构与两轨时间码一致；`.qa.json` 中的 `fast`、`brief`、`layout` 警告仍需要人工复听或在 Studio 中处理。
+
+## 在 Studio 中校对与交付
+
+```sh
+subtitle studio --media video.mp4 \
+  --en output/interview/interview.en.srt \
+  --zh output/interview/interview.zh.srt \
+  --title "Interview"
+```
+
+打开 <http://127.0.0.1:8765>。不带参数启动时，点 **Open files** 选择字幕对，也可以再选择媒体边播边校。用 `--port` 指定其他端口。浏览器无法直接播放的封装格式可先生成预览副本：
 
 ```sh
 ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
@@ -39,87 +154,74 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
   -c:a aac -movflags +faststart preview.mp4
 ```
 
-## 校对和修复
+- 点字幕跳播、循环试听；拖时间轴上选中字幕的边缘会同步调整两轨；缩放到 5 秒可微调。
+- 可直接改任一种语言文字或共享时间码。**Split** 同步拆分两轨；**Merge…** 先预览下一句再合并；**Undo**（在文本框外按 Cmd/Ctrl+Z）可撤销最近 40 步修改，刷新页面后仍有效。
+- **Needs attention** 列出长行、过短和读速过快的字幕。**Glossary** 按语言保存项目术语，预览命中项后应用到指定轨道。
+- **Quality check** 按句统计行宽、读速与时长。点问题可跳转，按 **N** 继续看同类问题；**Save report** 导出 JSON 报告。
 
-- 点字幕即可跳播，也可循环试听。拖动时间轴上选中字幕的左右边缘，可同步调整两轨。将时间轴缩放到 5 秒可微调。
-- **Split** 同步拆分两轨。**Merge…** 先预览当前句及时间轴上的下一句，确认后再合并。合并后的字幕若太长，仍可继续编辑或拆句。
-- 在文本框外按 Cmd/Ctrl+Z，或点击 **Undo**，可撤销已应用的编辑。最近 40 步字幕修改和草稿保存在当前浏览器，刷新后可继续撤销。
-- 旧版误合并后，选中合并后的字幕。如果首尾时间码仍对应原始轨道，点 **Restore source…** 可以按原文件恢复该段的分句、时间码和文字。
-- 画面上的预览每种语言最多两行。可以选 **Below video** 把字幕放到画面下方，完整文字保留在列表和编辑框。
-- **Needs attention** 筛选长行、显示太短或读得太快的字幕。**Glossary** 可为当前项目保存常用术语，预览命中项后应用。**Export** 导出一份包含两轨独立字幕的 ZIP。
+  | 规格 | 每轨最多行数 | 英文 / 中文每行显示列 | 英文 / 中文每秒显示列 | 显示时长 |
+  | --- | --- | --- | --- | --- |
+  | Standard | 2 | 42 / 42 | 24 / 24 | 0.83–6.5 秒 |
+  | Studio | 2 | 42 / 32 | 20 / 18 | 1–6 秒 |
 
-[查看项目术语表截图](docs/images/glossary.png)。
+  Standard 会在导出时拦截无效时间码和排版超限，读速、时长只作提示；Studio 也会拦截读速与时长超限。一个全角汉字通常占两列。
 
-刷新后会恢复已应用的字幕修改。通过浏览器选入的媒体需要重新附上。要在其他浏览器或设备使用校对稿，请先导出。
+- **Reflow** 调整当前字幕的换行；**Reflow layouts…** 预览并批量修复全片可安全处理的字幕。
+- **Timing tools** 分析视频帧，用 `,` 和 `.` 逐帧移动，吸附候选镜头切点，并从播放头设置 In/Out 应用到两轨。启动时加 `--alignment output/interview/.state/asr/<job>/transcript.json` 可显示可选的 ASR 字词级时间戳。
+- **Manage delivery profiles** 可保存和复用命名的交付规格（行宽、读速、时长、最小间隔），也支持 JSON 交换。
+- **Review** 导出可移交的项目 JSON，包含字幕、术语表、交付规格、批注和版本历史。队友通过 **Open files → Open project copy** 打开并挂载同一视频，以另一位审阅者身份写批注、退回或批准。通过签核要求版本已送审、批注均已解决且交付检查通过。
+- **Export** 把两轨字幕打包为 ZIP 下载。草稿、术语表和撤销历史保存在当前浏览器项目中；通过文件选择器加载的媒体刷新后需要重新关联。
 
-## 交付质检
+## 翻译配置
 
-打开 **Quality check**，按行数、行宽、阅读速度或时长筛查。点一条可跳到字幕，随后用 **Next issue** 或按 **N** 继续检查同类问题。**Save report** 导出含实测数值和问题位置的 JSON。
+可从 [examples/config.example.toml](examples/config.example.toml) 复制。默认配置路径为 `~/.config/subtitle-cli/config.toml`（设置了 `XDG_CONFIG_HOME` 时为 `$XDG_CONFIG_HOME/subtitle-cli/config.toml`）。
 
-| 规格 | 中英每轨最多行数 | 英文 / 中文每行显示列 | 英文 / 中文每秒显示列 | 显示时长 |
-| --- | --- | --- | --- | --- |
-| Standard | 2 | 42 / 42 | 24 / 24 | 0.83–6.5 秒 |
-| Studio | 2 | 42 / 32 | 20 / 18 | 1–6 秒 |
+| `[llm]` 配置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `base_url` | 必填 | Chat Completions API 根地址，包含 `/v1` 或网关前缀 |
+| `model` | 必填 | 端点接受的模型标识 |
+| `api_key` | 不设置 | 可选的 Bearer 令牌；建议改用 `SUBTITLE_LLM_API_KEY` |
+| `workers` | `1` | 并行翻译批次数，`1`–`4` |
+| `json_mode` | `true` | 请求 `response_format: {"type": "json_object"}`；不支持时关闭 |
+| `qwen_thinking` | 不设置 | 发送 `chat_template_kwargs.enable_thinking`；仅在端点支持时使用 |
 
-Standard 会拦截时间码无效及排版超限的字幕，阅读速度、时长单独提示。Studio 也把这些提示纳入导出条件。一个全角汉字通常占两列。向平台交件时以接收方提供的规格为准。
+非空的 `SUBTITLE_LLM_BASE_URL`、`SUBTITLE_LLM_MODEL`、`SUBTITLE_LLM_API_KEY` 环境变量会覆盖 TOML 值。翻译只向接口发送字幕文本、时间信息、相邻对白和 `--context`，不会上传媒体。翻译失败时任务会报错退出，不会把未翻译原文当作成功译文写出。解析或排版检查反复失败的批次会拆成更小的批次重试，拆分成功的结果会写回父批次缓存；本地模型用中文引号当 JSON 分隔符的情况会自动修复。重跑同一输出目录即可复用缓存。
 
-**Reflow** 调整当前字幕的换行。**Reflow layouts…** 可预览后一次重排全片能安全修复的字幕，保留词序和时间码。**Split** 给出双轨分句与共享切点建议，确认前可复听调整。合并时会检查结果是否放得下，所有调整均可撤销。
+## 故障排查
 
-## 工作室交接
+| 现象 | 处理方法 |
+| --- | --- |
+| `Configure [llm] base_url and model` | 创建配置文件、传 `--config`、设置环境变量，或改用 `run --original-only` |
+| `Cannot lay out speech near Ns` | 升级到最新版本；旧版本遇到混合文字或超长 ASR token 会失败。用同一输出目录重跑可复用已缓存的转写稿 |
+| `Local ASR could not initialize` / 无 Metal 设备 | 在可访问 GPU 的正常 Apple Silicon 桌面会话中运行；重新下载权重无法解决 |
+| 翻译 HTTP 或连接错误 | 检查端点、模型、密钥和网络，再用同一输出目录重跑 |
+| 端点拒绝 JSON 模式 | 设置 `json_mode = false`；端点不支持时不要启用 `qwen_thinking` |
+| 翻译回复无法解析 | 可修复的情况会自动处理；失败批次拆分后的结果会缓存，重跑同一命令即可 |
+| `--offline` 报缺少缓存模型 | 联网运行一次以缓存模型，或用 `--asr-model`、`--aligner` 指向本地目录 |
+| 识别语言不对 | 用正确的 `--source` 代码重跑 |
+| `Another run is writing` | 等待正在运行的任务完成，或换一个输出目录；任务进行中不要删除锁文件 |
+| `Time ranges differ` 或重叠报错 | 修正源字幕时间码，或让两轨时间码保持一致 |
+| `check` 通过但仍有警告 | `layout`、`fast`、`brief` 都是警告，交付前需要在 Studio 中复核 |
+| 浏览器画面空白 | 生成 H.264/AAC 预览副本并传给 `--media` |
+| 端口被占用 | 用另一个 `--port` 启动 Studio，并打开对应地址 |
+| `subtitle: command not found` | 将 `~/.local/bin` 加入 `PATH`，或重跑 `python3 scripts/install_global.py` |
 
-- 从质检或导出窗口打开 **Manage delivery profiles**，设置中英每轨行宽及阅读速度、时长上下限和最小间隔。命名保存后可在不同项目复用，也可用 JSON 交换。自定义规格有任何超限都会阻断导出。
-- 在时间轴打开 **Timing tools**。以 `--media` 启动后，可分析视频的帧时间戳，逐帧移动和跳转到候选镜头切点。拖边缘时可选择吸附；也可从播放头设置 In 或 Out，再应用到中英两轨。按 `,` 或 `.` 逐帧移动，候选切点需对照画面和对白复核。
-- 启动时加 `--alignment /path/to/transcript.json` 可显示对应音视频的 Local ASR 字词时间戳。通常可在导出目录的 `.state/asr/<job>/transcript.json` 找到。
-- 编辑在 **Review** 提交版本并下载项目 JSON。队友通过 **Open files → Open project copy** 打开副本，挂载同一视频，用另一位审阅者的名字写逐句批注、退回或批准。项目文件携带字幕、术语表、选用规格、批注和版本历史。版本对比可检查两轨的文字和时间码。
-- 签核要求版本已经送审、批注均解决且交付检查通过。修改文字、时间码、术语表或交付规格后，当前稿重新进入 Draft。审阅通过文件跨机器交接，姓名由操作者本地填写。给队友交接时可将媒体文件与项目 JSON 放在一起。
+## 文档
 
-## 生成新字幕
+- [中文 CLI 手册](docs/cli.zh-CN.md) · [English CLI handbook](docs/cli.md) —— 全部参数、工作流、输出文件、退出码与故障处理
+- [可运行样例](examples/README.md) —— 时间码一致的小字幕文件与不含凭据的配置模板
+- [本地 Agent 技能](docs/skills.md) —— 为 Codex 类 Agent 安装随仓库维护的 `subtitle-studio` 技能
+- [更新日志](CHANGELOG.md) —— 版本历史与行为变化
+- [协作指南](CONTRIBUTING.md) —— 开发环境、测试与问题标签
 
-全部命令与参数、批量处理、内嵌字幕提取和故障处理见 [CLI 手册](docs/cli.zh-CN.md)。可用 `uv run --no-sync subtitle --version` 查看当前安装版本。
+## 适用范围与限制
 
-Apple Silicon Mac 可用 MLX 完成本地语音识别。安装 FFmpeg 后运行：
-
-```sh
-uv sync --locked --extra mlx
-uv run --no-sync subtitle run video.mkv --duration 60 -o output/preview
-uv run --no-sync subtitle run video.mkv --format srt,vtt -o output/episode
-```
-
-模型使用 Qwen3-ASR-1.7B 和 Qwen3-ForcedAligner-0.6B。首次按需下载，之后复用 Hugging Face 缓存。可以用 `--offline` 要求使用已缓存模型，`--source en` 手动指定源语言，或用 `--audio-track 1` 选择第二条音轨。
-
-CLI 默认输出中英双轨，源语言为其他语种时另保留原轨。可重复使用 `--also` 增加目标语言，`subtitle languages` 查看代码。只转写原始语言时用 `--original-only`。在同一输出目录重跑相同命令，可复用已完成的识别分块和翻译批次。
-
-## 配置翻译
-
-将配置写到 `~/.config/subtitle-cli/config.toml`，或用 `--config` 指向其他配置文件。
-
-```toml
-[llm]
-base_url = "http://127.0.0.1:8000/v1"
-model = "your-served-model-name"
-# qwen_thinking = false
-# json_mode = true
-# workers = 2
-```
-
-接口需要密钥时，设置 `SUBTITLE_LLM_API_KEY`。也可以用 `SUBTITLE_LLM_BASE_URL` 和 `SUBTITLE_LLM_MODEL` 覆盖地址和模型。翻译会将原文和相邻字幕发到你配置的 Chat Completions 服务。本地浏览器的编辑和导出无需翻译服务。
-
-```sh
-uv run --no-sync subtitle translate episode.en.srt --source en -o output/translation
-uv run --no-sync subtitle convert episode.zh.srt episode.zh.vtt
-uv run --no-sync subtitle check episode.en.srt episode.zh.srt
-```
-
-导入 100LS 时，将两份 SRT 分别放入学习语言和母语的轨道。自动识别和译文仍适合人工复听。CLI 会把阅读速度和行长等问题写进 `*.qa.json`。
-
-## 使用本地技能
-
-仓库附带 [`subtitle-studio` 技能](skills/subtitle-studio/SKILL.md)，按 [安装指南](docs/skills.md) 链接到本机 Codex 技能目录即可复用。它会根据输入选择已有字幕翻译、文字字幕提取或本地音轨识别，再检查中英两轨。配套调用脚本可以在仓库外运行，选中的媒体无需搬进项目。
-
-示例：“用 `$subtitle-studio` 处理我选中的这些视频。优先保留可用的原始字幕，翻译后输出独立的中英 SRT，列出需要复核的句子。”
+- 本机语音识别依赖 Apple Silicon 上的 MLX；编辑、翻译和转换已有字幕不需要。
+- 自动语言识别会为每个文件确定一种口语语言，不保证同一文件内混合语种逐句切换。已知语言素材请用 `--source` 指定。
+- CLI 不负责提取内嵌字幕轨，也不做画面文字 OCR。可先用 `ffprobe`/`ffmpeg` 导出文字字幕，再执行 `subtitle translate`，见[提取内嵌字幕](docs/cli.zh-CN.md#提取内嵌字幕)。
+- `check` 与 `*.qa.json` 只是时间轴和排版的警告，不等于编辑审校通过；人名、数字、单位、否定和技术术语仍需复核。
+- CLI 使用 Unix 文件锁，不支持 Windows。接收方的交付规格与内置规格不同时，以对方规格为准。
 
 ## 许可证
 
-本项目依据 [Apache License 2.0](LICENSE) 授权。你可以按许可证条款使用、修改和分发本项目，包括商业用途，但需保留版权和许可证声明。
-
-[协作指南和问题标签](CONTRIBUTING.md)
+本项目依据 [Apache License 2.0](LICENSE) 授权。你可以按许可证条款使用、修改和分发本项目（包括商业用途），但需保留版权与许可证声明。

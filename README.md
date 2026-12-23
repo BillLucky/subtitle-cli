@@ -1,37 +1,152 @@
 # Subtitle Studio
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Releases](https://github.com/BillLucky/subtitle-cli/releases)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Releases](https://github.com/BillLucky/subtitle-cli/releases) · [Apache-2.0](LICENSE)
 
-Generate synchronized English and Simplified Chinese subtitles, then review both tracks together in a local browser editor. The CLI also supports French, German, Italian, Japanese, Korean, Portuguese, Russian, and Spanish.
-
-[CLI handbook](docs/cli.md) · [中文 CLI 手册](docs/cli.zh-CN.md) · [Runnable examples](examples/README.md) · [Local Codex skill](docs/skills.md)
-
-For a short command available from any directory, run `python3 scripts/install_global.py` once after `uv sync --locked`. Then use `subtitle video.mp4` or `subtitle /path/to/videos`; the CLI processes folder inputs one file at a time and creates separate English and Chinese SRT files. It uses locally cached ASR weights with `--offline` and the configured translation endpoint. See the [automatic workflow](docs/cli.md#automatic-file-or-folder-workflow) for routing and output details.
+Local subtitle studio for bilingual delivery: transcribe video and audio with on-device speech recognition, translate into synchronized English and Simplified Chinese tracks through any Chat Completions endpoint (including a local LLM), review the result in a browser waveform editor, and validate it against delivery specs before export.
 
 ![Subtitle Studio showing video playback, waveform, and paired caption editing](docs/images/studio.png)
 
-## Open the editor
+## Highlights
 
-Install [uv](https://docs.astral.sh/uv/), clone the repository, and run:
+- **Two aligned files, not one stacked track.** Every job writes `<name>.en.srt` and `<name>.zh.srt` with identical cue boundaries, ready for players, editors, and 100LS-style learning/native-language tracks. Ten languages are supported (`zh`, `en`, `ja`, `ko`, `es`, `fr`, `de`, `it`, `pt`, `ru`); a source in another language is kept as its own track too.
+- **Local-first speech recognition.** Qwen3-ASR-1.7B and Qwen3-ForcedAligner-0.6B run through MLX on Apple Silicon. `--offline` requires cached weights, `--source` pins the spoken language, and `--source auto` detects it per file.
+- **Bring your own translator.** Works with a hosted Chat Completions API or a local model server. Configure once in `~/.config/subtitle-cli/config.toml`, pass `--config`, or use environment variables.
+- **Resumable by default.** Completed ASR chunks and translation batches are cached under `.state/`. Press Ctrl+C, rerun the same command, and the job continues where it stopped.
+- **Built for real batches.** `subtitle /path/to/folder` processes a collection one file at a time and skips finished pairs. `scripts/batch_subtitles.py` adds manifest queues, retries, per-video status files, and a single live log.
+- **Review and deliver in one place.** Waveform editing, shared text and timing edits, split/merge previews, undo that survives reloads, glossary replacements, reading-speed and line-width checks, custom delivery profiles, frame-stepping timing tools, and file-based review handoff.
+
+## Requirements
+
+| Use case | Needs |
+| --- | --- |
+| Speech recognition (`run`, `make`, `subtitle video.mp4`) | macOS on Apple Silicon, FFmpeg (`ffmpeg` and `ffprobe` on `PATH`), and `uv sync --locked --extra mlx` |
+| Editing, translating, converting, or checking existing subtitles | Python 3.11+ with `uv sync --locked`; macOS or Linux (the CLI uses Unix file locking; Windows is not supported) |
+| Translation | A configured Chat Completions endpoint, local or remote |
+
+## Quick start
+
+### 1. Install
 
 ```sh
 git clone https://github.com/BillLucky/subtitle-cli.git
 cd subtitle-cli
-uv sync --locked
-uv run --no-sync subtitle studio
+uv sync --locked --extra mlx          # omit --extra mlx if you only work with existing subtitles
+python3 scripts/install_global.py     # links ~/.local/bin/subtitle -> this checkout
+subtitle --version
 ```
 
-Open [127.0.0.1:8765](http://127.0.0.1:8765) and choose **Open files**. Select English and Chinese UTF-8 SRT or WebVTT files with matching timecodes. Add a video or audio file to review the captions as it plays.
+`install_global.py` creates a symlink to this checkout's `.venv/bin/subtitle`; keep the checkout in place and run `uv sync --locked` after pulling updates. If `~/.local/bin` is not on `PATH`, add it or use `uv run --no-sync subtitle` inside the repository.
 
-To preload files and render the audio waveform with FFmpeg:
+### 2. Tell it how to translate
+
+Save `~/.config/subtitle-cli/config.toml` (or pass a private file with `--config`):
+
+```toml
+[llm]
+base_url = "http://127.0.0.1:8000/v1"   # API root; /chat/completions is appended
+model = "your-served-model-name"
+workers = 2                             # 1-4 parallel batches
+json_mode = true                        # request a JSON object response
+# qwen_thinking = false                 # only for endpoints that support it
+```
+
+The server must implement `POST <base_url>/chat/completions`. A local model works too, for example an MLX server on `http://127.0.0.1:8001/v1`. If the endpoint requires a key, set `SUBTITLE_LLM_API_KEY` in your environment; `SUBTITLE_LLM_BASE_URL` and `SUBTITLE_LLM_MODEL` override the TOML values. Source-only transcription (`--original-only`) needs no translation configuration.
+
+### 3. Make your first pair
 
 ```sh
-uv run --no-sync subtitle studio \
-  --media video.mp4 --en video.en.srt --zh video.zh.srt \
-  --title "My video"
+subtitle video.mp4                         # detect the language, write EN + ZH SRT
+subtitle video.mp4 --source en --offline   # explicit language, cached ASR weights only
+subtitle "/path/to/lessons"                # process a folder sequentially
 ```
 
-Use `--port 8766` to choose a different port. Use browser-compatible media such as H.264/AAC MP4, WebM, or MP3. If an MKV does not play in your browser, make a preview copy:
+Check a short excerpt before committing to a long recording. The `run` command supports `--duration`, while `make` and the short `subtitle INPUT` form always process the whole input:
+
+```sh
+subtitle run "videos/interview.mkv" --source en --duration 60 -o output/preview
+subtitle run "videos/interview.mkv" --source en --config /path/to/config.toml -o output/interview
+```
+
+Each generated pair is accompanied by a QA report:
+
+```text
+output/interview/
+  interview.en.srt      # English track
+  interview.zh.srt      # Simplified Chinese track with identical timing
+  interview.qa.json     # per-track layout, speed, and duration warning counts
+  .state/               # ASR chunks and translation cache; keep it for resumption
+```
+
+`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages.
+
+## Common workflows
+
+| Goal | Command or option |
+| --- | --- |
+| One video or audio file to EN + ZH | `subtitle video.mp4` or `subtitle make video.mp4` |
+| A whole folder, sequential and resumable | `subtitle "/path/to/videos" --offline --config /path/to/config.toml` |
+| 60-second preview | `subtitle run video.mkv --source en --duration 60 -o output/preview` |
+| Existing English SRT on its original timeline | `subtitle translate episode.en.srt --source en -o output/episode` |
+| Another source language | `subtitle run lesson.mp4 --source es` or `subtitle translate lesson.es.srt --source es` |
+| Extra target languages | add `--also ja --also fr` |
+| Source track only, fully local | `subtitle run video.mp4 --source en --offline --original-only -o output/source` |
+| Convert between formats | `subtitle convert episode.en.srt episode.en.vtt` (SRT, VTT, TXT) |
+| Validate a paired delivery | `subtitle check episode.en.srt episode.zh.srt` |
+| Review, edit, and export | `subtitle studio --media video.mp4 --en episode.en.srt --zh episode.zh.srt` |
+| List supported language codes | `subtitle languages` |
+
+## Batch and long-running jobs
+
+### Folder mode
+
+`subtitle "/path/to/videos" --config /path/to/config.toml --offline` scans the folder recursively and processes one file at a time in a stable order. If a media file has a matching language-marked subtitle beside it (for example `lesson.en.srt` next to `lesson.mp4`), the subtitle is translated instead of re-transcribing the audio. A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
+
+If a run stops, fix the cause and run the same command again. Recognition resumes from completed ASR chunks, translation resumes from cached batches, and finished files are skipped. Keep each output's `.state/` directory until you no longer need to resume.
+
+### Manifest queue
+
+For a curated list of files, `scripts/batch_subtitles.py` runs one `subtitle run` job at a time. It records the exact commands, retries a failing video up to 3 times, stops at the first permanent failure, and resumes on the next run. Each manifest item needs an absolute `input` path, a unique path-free `name`, and a `source` language code (or `auto`):
+
+```json
+[
+  {"input": "/abs/path/lesson-01.mp4", "name": "lesson-01", "source": "en"},
+  {"input": "/abs/path/lesson-02.mp4", "name": "lesson-02", "source": "auto"}
+]
+```
+
+```sh
+# Check the generated commands first.
+python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --config /path/to/config.toml --offline --dry-run
+
+# Run detached and keep the machine awake (macOS).
+caffeinate -i nice -n 10 python3 scripts/batch_subtitles.py manifest.json \
+  --output /path/to/subtitles --config /path/to/config.toml --offline
+```
+
+- Batch files: `commands.txt` holds the planned commands. A detached launcher can also write `queue.pid` and a batch-level `queue.log`.
+- Per-video files: `<name>/process.log`, `<name>/status.json`, `<name>/<name>.qa.json`.
+- When the output directory contains `manifest.json` and `queue.pid`, mirror all logs into one timeline:
+
+  ```sh
+  python3 scripts/follow_batch_logs.py /path/to/subtitles
+  tail -F /path/to/subtitles/live.log
+  ```
+
+- `--offline` only requires cached ASR models; translation still calls the configured endpoint.
+- To resume, rerun the same manifest with the same output directory. A video whose English and Chinese tracks exist and pass `check` is skipped.
+- `check` verifies structure and matching timelines only. Read each `.qa.json` and review `fast`, `brief`, and `layout` warnings before treating output as a finished delivery.
+
+## Review and deliver in Studio
+
+```sh
+subtitle studio --media video.mp4 \
+  --en output/interview/interview.en.srt \
+  --zh output/interview/interview.zh.srt \
+  --title "Interview"
+```
+
+Open <http://127.0.0.1:8765>. Without flags, choose **Open files** and select the pair; add media to play captions alongside. Use `--port` for another port. For containers a browser cannot play, make an H.264/AAC preview:
 
 ```sh
 ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
@@ -39,89 +154,73 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
   -c:a aac -movflags +faststart preview.mp4
 ```
 
-## Review and correct subtitles
+- Click a cue to jump to it, loop it, drag its edges on the timeline to move both tracks together, or zoom to 5 seconds for fine adjustments.
+- Edit either language or the shared timecodes. **Split** cuts both tracks; **Merge…** previews the next cue before merging; **Undo** (or Cmd/Ctrl+Z outside a text field) restores the last 40 applied edits, including after a reload.
+- **Needs attention** lists long lines, short cues, and fast reading speeds. **Glossary** stores per-language project terms, previews matches, and applies replacements to a chosen track.
+- **Quality check** measures line lengths, reading speeds, and durations by cue. Select an issue, jump to it, and press **N** to step through the same filter. **Save report** downloads the JSON report.
 
-- Click a cue to jump to it. Loop the selected cue to hear it again. Drag its edges on the timeline to adjust both tracks together. The 5-second zoom helps with fine adjustments.
-- Edit either language or the shared timecodes. **Split** inserts a shared cut. **Merge…** previews the selected cue and its next chronological neighbor before merging both tracks. A merge can create a long cue that needs further editing.
-- Use **Undo** or Cmd/Ctrl+Z outside a text field to undo an applied caption change. The last 40 caption changes are saved in the current browser with the draft.
-- **Restore source…** is available when a merged cue still spans an exact range of original cues. It restores the original text and boundaries for that range. This works on older drafts with no saved undo history.
-- On-screen previews show up to two lines per language. **Below video** moves captions outside the picture. The caption list and editor show the full text.
-- **Needs attention** finds long lines, short cues, and fast reading speeds. **Glossary** stores project-specific spellings and terms, previews affected cues, and applies matching replacements to a chosen track. **Export** downloads both subtitle files in a ZIP.
+  | Profile | Max lines | EN / ZH columns per line | EN / ZH columns per second | Display time |
+  | --- | --- | --- | --- | --- |
+  | Standard | 2 | 42 / 42 | 24 / 24 | 0.83–6.5 s |
+  | Studio | 2 | 42 / 32 | 20 / 18 | 1–6 s |
 
-[View the project glossary screenshot](docs/images/glossary.png).
+  Standard blocks invalid timing and layout violations at export, and reports reading speed and duration as warnings. Studio also blocks export on reading-speed and duration violations. A display column is a width unit; a full-width Han character usually occupies two columns.
+- **Reflow** fixes line breaks in the selected cue; **Reflow layouts…** previews the same fix across the file.
+- **Timing tools** analyzes video frames, steps with `,` and `.`, snaps to candidate shot cuts, and sets In/Out on both tracks. Pass `--alignment output/interview/.state/asr/<job>/transcript.json` to show selectable word-level ASR timings.
+- **Manage delivery profiles** creates reusable named specs (column limits, reading speed, duration bounds, minimum gap) and exchanges them as JSON.
+- **Review** exports a portable project JSON containing captions, glossary, profile, comments, and version history. A teammate opens it through **Open files → Open project copy**, attaches the same media, and records comments, a change request, or approval. Approval requires a submitted version, resolved comments, and a passing delivery check.
+- **Export** downloads both tracks as a ZIP. Drafts, glossary, and undo history are stored in the browser for that project; reattach picker-selected media after a reload.
 
-Drafts and glossary entries are stored in the browser for that project. Reloading restores applied changes. Reattach media selected through the file picker after a reload. Export a copy to use the edited subtitles elsewhere.
+## Translation configuration
 
-## Check a delivery
+Start from [examples/config.example.toml](examples/config.example.toml). The default path is `~/.config/subtitle-cli/config.toml` (or `$XDG_CONFIG_HOME/subtitle-cli/config.toml`).
 
-Open **Quality check** to review measured line lengths, reading speeds, and durations by cue. Select an issue to jump to it, then press **N** or use **Next issue** to continue through the same filter. **Save report** downloads the measurements and issue list as JSON.
+| Setting under `[llm]` | Default | Purpose |
+| --- | --- | --- |
+| `base_url` | Required | Chat Completions API root, including any `/v1` or gateway prefix |
+| `model` | Required | Model identifier accepted by the endpoint |
+| `api_key` | Unset | Optional bearer token; prefer `SUBTITLE_LLM_API_KEY` |
+| `workers` | `1` | Parallel translation batches, `1`–`4` |
+| `json_mode` | `true` | Send `response_format: {"type": "json_object"}`; disable if unsupported |
+| `qwen_thinking` | Unset | Sends `chat_template_kwargs.enable_thinking`; only use if supported |
 
-| Profile | Max lines per language | EN / ZH display columns per line | EN / ZH display columns per second | Display time |
-| --- | --- | --- | --- | --- |
-| Standard | 2 | 42 / 42 | 24 / 24 | 0.83–6.5 s |
-| Studio | 2 | 42 / 32 | 20 / 18 | 1–6 s |
+Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KEY` environment variables override the TOML values. Translation sends cue text, timing, nearby dialogue, and `--context` to the endpoint; no media leaves the machine. A failed translation ends the job with an error instead of silently writing untranslated text. Batches that still fail parsing or layout checks are split into smaller ones, successful split results are cached back into the parent batch, and local-model replies that use smart quotes as JSON delimiters are repaired automatically. Rerun into the same output directory to reuse the cache.
 
-Standard blocks invalid timing and layout violations at export. It reports reading speed and duration as warnings. Studio also blocks export on reading speed and duration violations. A display column is a width unit. A full-width Han character normally occupies two columns. Use the receiving team's spec when preparing a delivery.
+## Troubleshooting
 
-**Reflow** rearranges line breaks in the selected cue. **Reflow layouts…** plans the same fix across the file and previews it before applying. Cues that need more room remain available for review. **Split** suggests paired text boundaries with a shared timecode. Listen and adjust the suggested cut before applying. A merge proceeds only when the resulting text and timing fit the applicable limits. These edits share the same undo history.
+| Symptom | Next action |
+| --- | --- |
+| `Configure [llm] base_url and model` | Create the config, pass `--config`, set the environment variables, or use `run --original-only` |
+| `Cannot lay out speech near Ns` | Update to the latest release; older builds failed on mixed-script or overlong ASR tokens. Rerun into the same output directory to reuse the cached transcript |
+| `Local ASR could not initialize` / no Metal device | Run in a normal Apple Silicon desktop session with GPU access; downloading weights again will not help |
+| Translation HTTP or connection error | Check endpoint, model, key, and network, then rerun into the same output directory |
+| Endpoint rejects JSON mode | Set `json_mode = false`; omit `qwen_thinking` unless the endpoint supports it |
+| Translation reply unparsable | Repaired automatically when possible; failing batches split and cache their results, so rerun the same command |
+| Cached-model error with `--offline` | Allow one online run to download models, or point `--asr-model` and `--aligner` at local directories |
+| Wrong language detected | Rerun with the real `--source` code |
+| `Another run is writing` | Let the active job finish or use a different output directory; do not remove the lock during a run |
+| `Time ranges differ` or overlap error | Fix the source timing or pair tracks with identical cue times |
+| `check` passes but warnings remain | `layout`, `fast`, and `brief` are warnings; review flagged cues in Studio before delivery |
+| Browser video is blank | Create an H.264/AAC preview and pass it with `--media` |
+| Port already in use | Start Studio with another `--port` and open that address |
+| `subtitle: command not found` | Add `~/.local/bin` to `PATH` or rerun `python3 scripts/install_global.py` |
 
-## Work with an editor and a reviewer
+## Documentation
 
-- Open **Manage delivery profiles** from Quality check or Export. Set per-track column and reading-speed limits, duration bounds, and the minimum gap in milliseconds. Save a named profile for reuse or exchange it as JSON. Customer profiles block export on any failed limit.
-- Open **Timing tools** on the timeline. When Studio starts with `--media`, analyze the video to step by its presentation frames and jump to candidate shot cuts. Choose a snap mode and drag a cue edge, or set In or Out from the playhead and apply the edit. Use `,` and `.` to step between analyzed frames. Check candidate cuts against the picture and dialogue.
-- Add `--alignment /path/to/transcript.json` when launching Studio with the corresponding video to show selectable word timings from Local ASR. The transcript is normally in the export directory under `.state/asr/<job>/transcript.json`.
-- In **Review**, the editor records a version and downloads its project JSON. A teammate opens it through **Open files → Open project copy**, attaches the same video, and records comments, a change request, or approval under a different reviewer name. The file carries captions, glossary, the selected profile, cue comments, and version history. Compare versions to see changes on both tracks.
-- Approval requires a submitted version, resolved comments, and a passing delivery check. Edits to text, timing, glossary, or profile put the working copy back in Draft. The handoff is file-based. Names record review actions and are entered locally. Keep the media alongside your project file for teammates to attach separately.
+- [CLI handbook](docs/cli.md) · [中文 CLI 手册](docs/cli.zh-CN.md) — every option, workflow, output file, exit code, and troubleshooting detail
+- [Runnable examples](examples/README.md) — sample aligned subtitles and a credential-free config template
+- [Local agent skill](docs/skills.md) — install the maintained `subtitle-studio` skill for Codex-style agents
+- [CHANGELOG](CHANGELOG.md) — release history and behavior changes
+- [CONTRIBUTING](CONTRIBUTING.md) — development setup, tests, and issue labels
 
-## Generate a new pair
+## Scope and limitations
 
-For every command and option, batch recipes, embedded subtitle extraction, and troubleshooting, see the [CLI handbook](docs/cli.md). Check your installed version with `uv run --no-sync subtitle --version`.
-
-Speech recognition uses MLX on Apple Silicon. Install FFmpeg, then install the MLX dependencies:
-
-```sh
-uv sync --locked --extra mlx
-uv run --no-sync subtitle run video.mkv --duration 60 -o output/preview
-uv run --no-sync subtitle run video.mkv --format srt,vtt -o output/episode
-```
-
-The first command processes one minute. The second processes the whole recording. Local recognition uses Qwen3-ASR-1.7B and Qwen3-ForcedAligner-0.6B. Models are downloaded when needed and reused from the Hugging Face cache. Use `--offline` to require cached models, `--source en` to specify a language, or `--audio-track 1` to select the second audio track.
-
-By default, the CLI produces English and Simplified Chinese tracks and preserves the original language as a third track when needed. Repeat `--also` to add target languages. Use `subtitle languages` for language codes. Use `--original-only` for local transcription without translation. Rerun the same command in the same output directory to resume completed recognition chunks and translation batches.
-
-## Configure translation
-
-Save a configuration to `~/.config/subtitle-cli/config.toml` or pass a different file with `--config`.
-
-```toml
-[llm]
-base_url = "http://127.0.0.1:8000/v1"
-model = "your-served-model-name"
-# qwen_thinking = false
-# json_mode = true
-# workers = 2
-```
-
-Set the credentials through `SUBTITLE_LLM_API_KEY` if the server requires a key. `SUBTITLE_LLM_BASE_URL` and `SUBTITLE_LLM_MODEL` override the endpoint and model. Translation sends the transcript and nearby cues to the configured Chat Completions endpoint. Browser editing and export run locally without the translation service.
-
-```sh
-uv run --no-sync subtitle translate episode.en.srt --source en -o output/translation
-uv run --no-sync subtitle convert episode.zh.srt episode.zh.vtt
-uv run --no-sync subtitle check episode.en.srt episode.zh.srt
-```
-
-Use the paired SRT files as the learning and native language tracks in 100LS. Automated transcription and translation can still need human review. The CLI writes a `*.qa.json` report with display and reading-speed flags.
-
-## Use the local skill
-
-The repository includes a maintained [`subtitle-studio` skill](skills/subtitle-studio/SKILL.md). Install it into your local Codex skill directory using the [setup guide](docs/skills.md). It chooses between existing subtitles, embedded text subtitle tracks, and local speech recognition, then checks the paired output. The wrapper works outside the repository, so you can select media from any directory.
-
-Example request: “Use `$subtitle-studio` to create separate English and Chinese SRT files for these videos, preserve any usable existing subtitles, and report cues that need review.”
+- Local speech recognition requires MLX on Apple Silicon. Editing, translating, and converting existing subtitle files do not.
+- Automatic language detection picks one spoken language per file; it does not guarantee per-cue language switching inside a mixed-language recording. Specify `--source` for known material.
+- The CLI does not extract embedded subtitle streams or OCR burned-in text. Use `ffprobe`/`ffmpeg` to export a text subtitle first, then run `subtitle translate`. See [Embedded subtitles](docs/cli.md#embedded-subtitles).
+- `check` and `*.qa.json` are warnings about timing and layout, not an editorial approval. Review names, numbers, units, negation, and terminology.
+- The CLI uses Unix file locking and does not run on Windows. Prefer a receiving platform's delivery spec over the built-in profiles when they differ.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). You may use, modify, and distribute this project under its terms, including commercial use, provided copyright and license notices are preserved.
-
-## Contribute
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and issue labels.
+Licensed under the [Apache License, Version 2.0](LICENSE). You may use, modify, and distribute this project, including commercially, provided copyright and license notices are preserved.

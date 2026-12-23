@@ -446,6 +446,7 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | Symptom | Next action |
 | --- | --- |
 | “Configure [llm] base_url and model” | Configure TOML or environment variables, or choose `run --original-only` for source transcription |
+| “Cannot lay out speech near Ns” | Update to the latest release. Older builds failed when a noisy ASR token could not wrap; current layout splits overlong tokens and respreads collapsed timings. Rerun into the same output directory to reuse the cached transcript |
 | Cached-model error with `--offline` | Provide complete local model directories or run once with model downloads permitted |
 | “Local ASR could not initialize” / “No Metal device” | Check GPU access and the MLX runtime; sandboxed or headless sessions may not expose a Metal device. Reinstalling weights will not grant GPU access |
 | Translation HTTP or connection error | Verify endpoint, model, authentication, and network; rerun into the same output directory |
