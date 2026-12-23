@@ -225,7 +225,7 @@ export SUBTITLE_LLM_MODEL="your-model-name"
 
 Translation sends cue text, timing, nearby dialogue, and the supplied terminology context to that endpoint. The endpoint receives no video or audio from the CLI. A reachable local LLM can keep translation on your own machine. A remote endpoint requires network access even when `run --offline` is set. Browser editing, conversion, and validation do not call the LLM.
 
-Each target retains the source cue sequence and millisecond boundaries. Translation uses neighboring dialogue to preserve context while returning one result per cue. It validates model responses, retries transient failures, and caches successful batches. A failed translation ends the job with an error; it does not substitute untranslated source text as a successful target track. Review names, amounts, units, negation, and technical language before delivery.
+Each target retains the source cue sequence and millisecond boundaries. Translation uses neighboring dialogue to preserve context while returning one result per cue. It validates model responses, retries transient failures, and caches successful batches. A batch that still cannot pass parsing or layout checks is split into smaller batches; each successful split is written back to its parent batch cache for reuse on a rerun. Local-model replies that use smart quotes as JSON string delimiters are repaired before validation. A failed translation ends the job with an error; it does not substitute untranslated source text as a successful target track. Review names, amounts, units, negation, and technical language before delivery.
 
 ## Complete command reference
 
@@ -404,6 +404,8 @@ The state layout is an implementation detail; keep the whole directory for resum
 
 `*.qa.json` contains the source language, number of cues per track, media duration when available, and one-based cue numbers for `layout`, `fast`, and `brief` warnings in each track. It also records source spelling replacements and the count of removed untimed context-echo words. This report is separate from Studio's delivery-profile report.
 
+Before cutting cues, layout handles a few anomalous alignments: repeated words collapsed onto one timestamp are respread over their available span, and a single token wider than two lines is split into timed sub-words. Mixed-script text may wrap between wide characters; only an unspaced overlong token uses a character-level fallback, while ordinary spaced prose still wraps at word boundaries. If a legal cue still cannot be laid out, the job reports the time position.
+
 Rerun the same command with the same output directory to reuse completed ASR chunks and translation batches. A completed recognition transcript is reused when its job signature matches. The signature includes the resolved media path, size and modification time, source choice, model/aligner, context, audio track, and duration. Changing those can start a new ASR job. A new output directory has a new state directory. Translation caches depend on the actual cue payload, context, target, endpoint, model, and prompt settings.
 
 Changing `--format` can reuse recognition. Changing `--replace` keeps the raw recognition cache but can change segmentation and trigger new translation batches. Changing the endpoint or model does not reuse another model's translation results. Do not remove `.state` until you no longer need resumption or word-timing provenance. Hugging Face model weights normally live separately under `~/.cache/huggingface/hub`.
@@ -448,6 +450,7 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | “Local ASR could not initialize” / “No Metal device” | Check GPU access and the MLX runtime; sandboxed or headless sessions may not expose a Metal device. Reinstalling weights will not grant GPU access |
 | Translation HTTP or connection error | Verify endpoint, model, authentication, and network; rerun into the same output directory |
 | Endpoint rejects JSON mode or thinking options | Set `json_mode = false` if needed; omit `qwen_thinking` unless the endpoint supports it |
+| Translation reply unparsable or a cue stays too long | Smart quotes used as JSON string delimiters are repaired automatically, and repeatedly failing batches are split into smaller ones; split results are cached, so rerun into the same output directory to reuse them |
 | Wrong speech language on a short clip | Rerun with the real `--source` |
 | Audio stream selection fails | Inspect with `ffprobe`; use a valid zero-based `--audio-track` |
 | “Another run is writing” | Let the existing job finish or use a different output directory; do not delete its lock during a run |

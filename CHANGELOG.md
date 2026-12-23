@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — 2026-12-23
+
+- Hardened cue layout for noisy ASR output. Mixed-script text can wrap between wide characters even when the transcript language label differs; a single token wider than two subtitle lines is split into timed sub-words. Only an unspaced overlong token uses a character-level wrap fallback, while normal spaced prose still wraps at word boundaries.
+- Respread collapsed repeated ASR timestamps over their available span so cues stay ordered and non-overlapping, while leaving valid single-cue timing untouched.
+- Translation now repairs local-model replies that use smart quotes as JSON string delimiters. When a batch still fails and is split recursively, each successful split is written back to its parent batch cache so a resumed run reuses it instead of retrying the same failing group.
+- Added regression tests for mixed-script wrapping, overlong tokens, collapsed timing, smart-quote replies, and split-batch cache reuse.
+
+# Changelog
+
 ## 0.4.0 — 2026-12-09
 
 - Added `subtitle INPUT` and `subtitle make INPUT` for automatic, sequential processing of one file or a folder. Matching language-marked SRT/VTT files are preferred over retranscribing their media.
