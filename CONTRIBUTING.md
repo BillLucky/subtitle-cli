@@ -23,3 +23,5 @@ For CLI changes, update both [English](docs/cli.md) and [Chinese](docs/cli.zh-CN
 | `good first issue` | Small, well-scoped changes suitable for new contributors |
 
 For a bug report, include the version, operating system, browser or CLI command, and the shortest sequence that reproduces it. For subtitle issues, attach a short shareable excerpt and identify the affected cue. Redact local paths and credentials from logs.
+
+By contributing, you agree that your contributions are licensed under the Apache License, Version 2.0.

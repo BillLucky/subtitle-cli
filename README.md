@@ -118,6 +118,10 @@ The repository includes a maintained [`subtitle-studio` skill](skills/subtitle-s
 
 Example request: “Use `$subtitle-studio` to create separate English and Chinese SRT files for these videos, preserve any usable existing subtitles, and report cues that need review.”
 
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). You may use, modify, and distribute this project under its terms, including commercial use, provided copyright and license notices are preserved.
+
 ## Contribute
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and issue labels.

@@ -118,4 +118,8 @@ uv run --no-sync subtitle check episode.en.srt episode.zh.srt
 
 示例：“用 `$subtitle-studio` 处理我选中的这些视频。优先保留可用的原始字幕，翻译后输出独立的中英 SRT，列出需要复核的句子。”
 
+## 许可证
+
+本项目依据 [Apache License 2.0](LICENSE) 授权。你可以按许可证条款使用、修改和分发本项目，包括商业用途，但需保留版权和许可证声明。
+
 [协作指南和问题标签](CONTRIBUTING.md)
