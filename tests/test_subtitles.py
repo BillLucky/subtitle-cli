@@ -138,6 +138,13 @@ class SubtitleTests(unittest.TestCase):
         validate(cues, transcript["duration_ms"])
         self.assertFalse(quality(cues)["layout"])
 
+    def test_spaced_text_is_not_broken_mid_word_when_no_boundary_fits(self):
+        text = (
+            "It's free and packed with essential expressions that you'll use "
+            "on a daily basis."
+        )
+        self.assertIsNone(wrap(text, "en"))
+
     def test_collapsed_repeated_asr_tail_is_respread_into_valid_cues(self):
         phrase = ["I'm", "learning", "Japanese", "with", "JapanesePod101com"]
         tokens = phrase * 12

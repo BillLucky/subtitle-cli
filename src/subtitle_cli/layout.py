@@ -170,9 +170,11 @@ def wrap(
             if lexical_cuts is not None and index not in lexical_cuts and char != " ":
                 score += 20
             choices.append((score, left, right))
-    if not choices:
+    if not choices and not any(char.isspace() for char in text):
         # Last resort for a single unbroken token (URLs, long compounds):
         # split between characters so a valid two-line cue still exists.
+        # Spaced prose still returns None when no word boundary fits, so cue
+        # layout or translation can choose a shorter alternative instead.
         for index, char in enumerate(text[1:], 1):
             if char == " " or unicodedata.category(char)[0] == "M":
                 continue
