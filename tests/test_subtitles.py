@@ -209,6 +209,45 @@ class SubtitleTests(unittest.TestCase):
         with self.assertRaises(TranslationResponseError):
             parse_response("Explanation\n" + fenced, [8])
 
+    def test_translation_accepts_smart_quotes_as_json_delimiters(self):
+        smart_open = '{"translations": [{"id": 2401, "text": “我应该能赶过来，”你可能听不清每个音节，"}]}'
+        self.assertEqual(
+            parse_response(smart_open, [2401]),
+            ["“我应该能赶过来，”你可能听不清每个音节，"],
+        )
+        smart_pair = '{"translations": [{"id": 2, "text": “你好”}]}'
+        self.assertEqual(parse_response(smart_pair, [2]), ["“你好”"])
+
+    def test_split_translation_saves_parent_batch_cache_for_resume(self):
+        cues = [Cue(0, 1000, "Alpha."), Cue(1000, 2000, "Beta.")]
+        settings = {"base_url": "http://localhost/v1", "model": "example"}
+
+        def respond(_settings, messages, _limit):
+            payload = json.loads(messages[-1]["content"])
+            items = payload["cues"]
+            if len(items) > 1:
+                return '{"translations": []}'
+            item = items[0]
+            return json.dumps(
+                {"translations": [{"id": item["id"], "text": f"译{item['id']}"}]},
+                ensure_ascii=False,
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("subtitle_cli.translate.request", side_effect=respond) as request,
+        ):
+            first = translate(
+                cues, "en", "zh", settings, Path(directory), progress=lambda _: None
+            )
+            calls = request.call_count
+            second = translate(
+                cues, "en", "zh", settings, Path(directory), progress=lambda _: None
+            )
+            self.assertEqual(request.call_count, calls)
+        self.assertEqual([cue.text for cue in first], ["译1", "译2"])
+        self.assertEqual(second, first)
+
     def test_long_translation_gets_rewritten_without_moving_cue(self):
         cues = [Cue(120, 4100, "Advertising went up, and there is still no profit.")]
         settings = {"base_url": "http://localhost/v1", "model": "example"}

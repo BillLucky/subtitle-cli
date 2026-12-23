@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 import tomllib
 import urllib.error
@@ -136,6 +137,16 @@ def request(settings: dict, messages: list[dict], limit: int) -> str:
     return content
 
 
+def repair_json_quotes(content: str) -> str:
+    """Repair smart quotes used as JSON string delimiters by local models."""
+    repaired = re.sub(
+        r'([:\[,]\s*)([“”])', lambda match: match.group(1) + '"' + match.group(2), content
+    )
+    return re.sub(
+        r'([“”])(\s*[}\]])', lambda match: match.group(1) + '"' + match.group(2), repaired
+    )
+
+
 def parse_response(content: str, ids: list[int]) -> list[str]:
     try:
         rows = decode_json_object(content)["translations"]
@@ -151,7 +162,31 @@ def parse_response(content: str, ids: list[int]) -> list[str]:
                 raise ValueError
             by_id[cue_id] = clean
         return [by_id[cue_id] for cue_id in ids]
-    except (ValueError, KeyError, TypeError):
+    except ValueError:
+        clean = content.strip()
+        if clean.startswith("```json\n") and clean.endswith("\n```"):
+            clean = clean[len("```json\n") : -len("\n```")]
+        elif clean.startswith("```\n") and clean.endswith("\n```"):
+            clean = clean[len("```\n") : -len("\n```")]
+        try:
+            rows = json.loads(repair_json_quotes(clean))["translations"]
+            if not isinstance(rows, list) or len(rows) != len(ids):
+                raise ValueError
+            by_id = {}
+            for row in rows:
+                cue_id, text = row["id"], row["text"]
+                if type(cue_id) is not int or cue_id in by_id or not isinstance(text, str):
+                    raise ValueError
+                clean_text = " ".join(text.split())
+                if not clean_text or "-->" in clean_text:
+                    raise ValueError
+                by_id[cue_id] = clean_text
+            return [by_id[cue_id] for cue_id in ids]
+        except (ValueError, KeyError, TypeError):
+            raise TranslationResponseError(
+                "LLM output does not match the requested cue IDs and text fields"
+            ) from None
+    except (KeyError, TypeError):
         raise TranslationResponseError(
             "LLM output does not match the requested cue IDs and text fields"
         ) from None
@@ -227,7 +262,7 @@ def translate(
     )
     lines = [" ".join(cue.text.split()) for cue in cues]
 
-    def group(start: int, end: int) -> list[Cue]:
+    def scope(start: int, end: int):
         ids = list(range(start + 1, end + 1))
         payload = {
             "terminology": context,
@@ -255,12 +290,32 @@ def translate(
         digest = hashlib.sha256(
             json.dumps(identity, ensure_ascii=False).encode()
         ).hexdigest()
-        saved = cache / (digest + ".json")
+        return ids, payload, cache / (digest + ".json")
+
+    def cached_texts(start: int, end: int) -> list[str] | None:
+        _, _, saved = scope(start, end)
         if saved.exists():
-            texts = json.loads(saved.read_text(encoding="utf-8"))
+            return json.loads(saved.read_text(encoding="utf-8"))
+        if end - start <= 1:
+            return None
+        mid = (start + end) // 2
+        left = cached_texts(start, mid)
+        if left is None:
+            return None
+        right = cached_texts(mid, end)
+        if right is None:
+            return None
+        texts = left + right
+        write_json(saved, texts)
+        return texts
+
+    def group(start: int, end: int) -> list[Cue]:
+        ids, payload, saved = scope(start, end)
+        cached = cached_texts(start, end)
+        if cached is not None:
             return [
                 Cue(cue.start, cue.end, text)
-                for cue, text in zip(cues[start:end], texts, strict=True)
+                for cue, text in zip(cues[start:end], cached, strict=True)
             ]
 
         correction = ""
@@ -324,7 +379,9 @@ def translate(
                             f"Translation failed for cue {ids[0]}: {exc}"
                         ) from None
                     mid = (start + end) // 2
-                    return group(start, mid) + group(mid, end)
+                    result = group(start, mid) + group(mid, end)
+                    write_json(saved, [cue.text for cue in result])
+                    return result
         raise AssertionError("Translation retry loop exited unexpectedly")
 
     def translate_batch(start: int) -> list[Cue]:
