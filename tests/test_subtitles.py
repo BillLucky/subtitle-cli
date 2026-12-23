@@ -79,6 +79,84 @@ class SubtitleTests(unittest.TestCase):
         self.assertLessEqual(cues[0].end - cues[0].start, 6_500)
         validate(cues, transcript["duration_ms"])
 
+    def test_long_cjk_token_in_english_transcript_wraps_without_layout_warning(self):
+        token = "サービスメニュースポーツとかコンサートのチケット"
+        transcript = {
+            "language": "en",
+            "duration_ms": 5_000,
+            "parts": [
+                {
+                    "start": 0,
+                    "end": 5,
+                    "text": token,
+                    "words": [{"text": token, "start": 0.5, "end": 1.4}],
+                }
+            ],
+        }
+        cues = segment(transcript)
+        self.assertEqual("".join(cue.text.replace("\n", "") for cue in cues), token)
+        validate(cues, transcript["duration_ms"])
+        self.assertFalse(quality(cues)["layout"])
+
+    def test_overlong_single_asr_token_is_split_across_cues(self):
+        token = "あ" * 60
+        transcript = {
+            "language": "en",
+            "duration_ms": 5_000,
+            "parts": [
+                {
+                    "start": 0,
+                    "end": 5,
+                    "text": token,
+                    "words": [{"text": token, "start": 0.5, "end": 3.0}],
+                }
+            ],
+        }
+        cues = segment(transcript)
+        self.assertGreater(len(cues), 1)
+        self.assertEqual("".join(cue.text.replace("\n", "") for cue in cues), token)
+        validate(cues, transcript["duration_ms"])
+        self.assertFalse(quality(cues)["layout"])
+
+    def test_unbroken_latin_token_gets_a_two_line_fallback(self):
+        token = "a" * 60
+        transcript = {
+            "language": "en",
+            "duration_ms": 5_000,
+            "parts": [
+                {
+                    "start": 0,
+                    "end": 5,
+                    "text": token,
+                    "words": [{"text": token, "start": 0.2, "end": 1.4}],
+                }
+            ],
+        }
+        cues = segment(transcript)
+        self.assertEqual("".join(cue.text.replace("\n", "") for cue in cues), token)
+        self.assertEqual(len(cues[0].text.splitlines()), 2)
+        validate(cues, transcript["duration_ms"])
+        self.assertFalse(quality(cues)["layout"])
+
+    def test_collapsed_repeated_asr_tail_is_respread_into_valid_cues(self):
+        phrase = ["I'm", "learning", "Japanese", "with", "JapanesePod101com"]
+        tokens = phrase * 12
+        text = " ".join(tokens)
+        rows = [{"text": token, "start": 10.0, "end": 10.0} for token in tokens]
+        rows[-1]["end"] = 20.0
+        transcript = {
+            "language": "en",
+            "duration_ms": 30_000,
+            "parts": [
+                {"start": 0, "end": 30, "text": text, "words": rows},
+            ],
+        }
+        cues = segment(transcript)
+        joined = " ".join(" ".join(cue.text.split()) for cue in cues)
+        self.assertEqual("".join(joined.split()), "".join(" ".join(tokens).split()))
+        validate(cues, transcript["duration_ms"])
+        self.assertFalse(quality(cues)["layout"])
+
     def test_cjk_wrap_preserves_text(self):
         text = "我们每个月都把营业收入和成本分开记录，每个月都会计算广告支出。"
         wrapped = wrap(text, "zh", lexical=False)

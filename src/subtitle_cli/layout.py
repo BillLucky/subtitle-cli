@@ -151,7 +151,10 @@ def wrap(
     choices = []
     for index, char in enumerate(text[1:], 1):
         if char != " ":
-            if lang not in CJK or not (
+            # Break between wide characters even when the transcript language is
+            # labelled differently (ASR can return Japanese/Chinese phrases in an
+            # English-labelled clip).
+            if not (
                 unicodedata.east_asian_width(char) in "WF"
                 or unicodedata.east_asian_width(text[index - 1]) in "WF"
             ):
@@ -168,9 +171,157 @@ def wrap(
                 score += 20
             choices.append((score, left, right))
     if not choices:
+        # Last resort for a single unbroken token (URLs, long compounds):
+        # split between characters so a valid two-line cue still exists.
+        for index, char in enumerate(text[1:], 1):
+            if char == " " or unicodedata.category(char)[0] == "M":
+                continue
+            left, right = text[:index], text[index:]
+            if right[:1] in "，。！？、；：,.!?;:%" or left[-1:] in "“‘「『《（([":
+                continue
+            first, second = display_width(left), display_width(right)
+            if max(first, second) <= max_width:
+                choices.append((abs(first - second), left, right))
+    if not choices:
         return None
     _, left, right = min(choices)
     return f"{left}\n{right}"
+
+
+def repair_word_timing(
+    text: str, words: list[Word], limit_ms: int, lang: str
+) -> list[Word]:
+    """Give collapsed ASR timestamps a monotonic span when cues need splitting.
+
+    Some alignments collapse a repeated tail onto one timestamp and then leave
+    one stretched word.  If the whole run fits a single bounded cue we keep the
+    original timing; otherwise spread it over the time already spanned by the run.
+    """
+    if not words:
+        return words
+    fixed = list(words)
+    index = 0
+    while index < len(fixed):
+        end_index = index + 1
+        while (
+            end_index < len(fixed)
+            and fixed[end_index].start <= fixed[end_index - 1].start
+        ):
+            end_index += 1
+        if end_index - index > 1:
+            block = fixed[index:end_index]
+            block_start = block[0].start
+            following = fixed[end_index].start if end_index < len(fixed) else limit_ms
+            next_start = following if following > block_start else limit_ms
+            span_end = max(word.end for word in block)
+            span_end = min(max(span_end, block_start + 1), limit_ms)
+            if following > block_start:
+                span_end = min(span_end, next_start)
+            width = display_width(text[block[0].left : block[-1].right].strip())
+            descending = any(
+                right.start < left.start for left, right in zip(block, block[1:])
+            )
+            fits_single = (
+                not descending
+                and width <= LINE_WIDTH * 2 + 1
+                and wrap(
+                    text[block[0].left : block[-1].right].strip(),
+                    lang,
+                    lexical=False,
+                )
+                is not None
+                and span_end - block_start <= MAX_DURATION
+            )
+            if not fits_single:
+                # Need room for at least one millisecond per sub-word.
+                span_end = min(limit_ms, max(span_end, block_start + len(block)))
+                if following > block_start:
+                    span_end = min(span_end, next_start)
+                available = span_end - block_start
+                units = [
+                    max(1, display_width(text[w.left : w.right])) for w in block
+                ]
+                total_units = sum(units)
+                cursor = block_start
+                remaining_units = total_units
+                repaired = []
+                for offset, (word, unit) in enumerate(zip(block, units)):
+                    if offset == len(block) - 1:
+                        end = span_end
+                    else:
+                        share = round(available * unit / remaining_units)
+                        reserve = len(block) - offset - 1
+                        room = max(0, span_end - cursor - reserve)
+                        end = cursor + max(1, min(share, room)) if room else cursor
+                    repaired.append(
+                        Word(cursor, max(cursor + 1, end), word.left, word.right)
+                    )
+                    cursor = end
+                    remaining_units -= unit
+                fixed[index:end_index] = repaired
+        index = end_index
+    return fixed
+
+
+def split_long_words(text: str, words: list[Word]) -> list[Word]:
+    """Split ASR tokens wider than one cue into adjacent timed sub-words."""
+    limit = LINE_WIDTH * 2
+    result = []
+    for word in words:
+        segment = text[word.left : word.right]
+        if display_width(segment) <= limit:
+            result.append(word)
+            continue
+        spans = []
+        start = 0
+        length = len(segment)
+        while start < length:
+            width = 0
+            end = start
+            soft = None
+            while end < length:
+                char = segment[end]
+                char_width = (
+                    0
+                    if unicodedata.category(char)[0] == "M"
+                    else 2
+                    if unicodedata.east_asian_width(char) in "WF"
+                    else 1
+                )
+                if width + char_width > limit and end > start:
+                    break
+                width += char_width
+                end += 1
+                if end < length and char in "、。，,.;:!?！？；：… \t":
+                    soft = end
+            if end >= length:
+                spans.append((start, length))
+                break
+            cut = soft if soft and soft > start else end
+            while cut < length and unicodedata.category(segment[cut])[0] == "M":
+                cut += 1
+            spans.append((start, cut))
+            start = cut
+        if len(spans) == 1:
+            result.append(word)
+            continue
+        duration = max(0, word.end - word.start)
+        units = [max(1, display_width(segment[a:b])) for a, b in spans]
+        total = sum(units)
+        elapsed = 0
+        for (a, b), unit in zip(spans, units):
+            piece_start = word.start + round(duration * elapsed / total)
+            elapsed += unit
+            piece_end = word.start + round(duration * elapsed / total)
+            result.append(
+                Word(
+                    min(piece_start, word.end),
+                    min(max(piece_end, piece_start), word.end),
+                    word.left + a,
+                    word.left + b,
+                )
+            )
+    return result
 
 
 def kept(char: str) -> bool:
@@ -334,6 +485,9 @@ def segment(
     cues = []
     for part in transcript["parts"]:
         text, words = map_words(part, transcript["duration_ms"])
+        part_end = min(transcript["duration_ms"], round(part["end"] * 1000))
+        words = repair_word_timing(text, words, part_end, transcript["language"])
+        words = split_long_words(text, words)
         cues.extend(cut_cues(text, words, transcript["language"], replacements or []))
     # Fill short reading windows using only available space after the spoken cue.
     expanded = []
