@@ -54,6 +54,16 @@ def positive(value: str) -> float:
     return number
 
 
+def worker_count(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected an integer from 0 to 8") from None
+    if not 0 <= number <= 8:
+        raise argparse.ArgumentTypeError("Expected an integer from 0 to 8")
+    return number
+
+
 def replacement(value: str) -> tuple[str, str]:
     old, sign, new = value.partition("=")
     if not sign or not old.strip() or not new.strip() or "\n" in value:
@@ -266,6 +276,12 @@ def parser() -> argparse.ArgumentParser:
     automatic.add_argument("--asr-model", default=MODEL)
     automatic.add_argument("--aligner", default=ALIGNER)
     automatic.add_argument("--audio-track", type=int, default=0)
+    automatic.add_argument(
+        "--extract-workers",
+        type=worker_count,
+        default=None,
+        help="Parallel audio extraction workers for folder jobs (0 disables prefetch; default: auto)",
+    )
 
     convert = sub.add_parser(
         "convert", help="Convert UTF-8 SRT / WebVTT to SRT, VTT or plain text"

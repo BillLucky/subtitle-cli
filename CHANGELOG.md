@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-31
+
+- Added a resource-aware two-lane scheduler for folder jobs. A bounded pool of low-priority FFmpeg workers prefetches 16 kHz mono audio for upcoming media files in parallel (default `max(2, min(4, CPU count // 4))`, configurable with `--extract-workers`, `0` disables), while ASR and translation stay in one serial heavy lane so the shared GPU/Metal memory is not oversubscribed.
+- Added a reusable audio cache at `.state/audio/<key>.wav`. Prefetched audio is reused by recognition and deleted after a transcript completes; an interrupted run keeps it so the next run does not extract again.
+- Folder runs now isolate failures: a failed job is recorded in its `<name>/status.json`, remaining files continue, and the batch ends with a summary in `<output>/batch-status.json` and exit code `1`. Rerunning the same command skips completed pairs and retries failed or interrupted jobs from cached ASR chunks and translation batches.
+- Added a batch plan line and resume list so long folder runs show completed, pending, and previously failed jobs up front.
+- Added bilingual architecture and technical notes (`docs/architecture.md`, `docs/architecture.zh-CN.md`) covering modules, scheduling, cache keys, and failure handling, and refreshed the READMEs and CLI handbooks.
+- Added tests for failure isolation/resume, audio prefetch readiness, and audio extraction caching (53 tests total).
+
 ## 0.4.1 — 2026-12-23
 
 - Licensed the project under Apache License 2.0 and added the `LICENSE` file.

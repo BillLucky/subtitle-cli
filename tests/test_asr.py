@@ -5,7 +5,7 @@ from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
-from subtitle_cli.asr import capture
+from subtitle_cli.asr import audio_cache_path, capture, extract_audio
 from subtitle_cli.core import SubtitleError
 
 

@@ -12,7 +12,7 @@ Local subtitle studio for bilingual delivery: transcribe video and audio with on
 - **Local-first speech recognition.** Qwen3-ASR-1.7B and Qwen3-ForcedAligner-0.6B run through MLX on Apple Silicon. `--offline` requires cached weights, `--source` pins the spoken language, and `--source auto` detects it per file.
 - **Bring your own translator.** Works with a hosted Chat Completions API or a local model server. Configure once in `~/.config/subtitle-cli/config.toml`, pass `--config`, or use environment variables.
 - **Resumable by default.** Completed ASR chunks and translation batches are cached under `.state/`. Press Ctrl+C, rerun the same command, and the job continues where it stopped.
-- **Built for real batches.** `subtitle /path/to/folder` processes a collection one file at a time and skips finished pairs. `scripts/batch_subtitles.py` adds manifest queues, retries, per-video status files, and a single live log.
+- **Built for real batches.** `subtitle /path/to/folder` plans a resumable batch: upcoming audio extractions run in parallel on the CPU while recognition and translation share one serial GPU lane. A failed file is recorded and skipped so the rest can finish; rerun the same command to retry it from its cache. `scripts/batch_subtitles.py` remains available for manifest-driven queues.
 - **Review and deliver in one place.** Waveform editing, shared text and timing edits, split/merge previews, undo that survives reloads, glossary replacements, reading-speed and line-width checks, custom delivery profiles, frame-stepping timing tools, and file-based review handoff.
 
 ## Requirements
@@ -74,10 +74,11 @@ output/interview/
   interview.en.srt      # English track
   interview.zh.srt      # Simplified Chinese track with identical timing
   interview.qa.json     # per-track layout, speed, and duration warning counts
-  .state/               # ASR chunks and translation cache; keep it for resumption
+  status.json           # running / complete / failed / interrupted state for this job
+  .state/               # audio prefetch, ASR chunks, translation cache; keep for resumption
 ```
 
-`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages.
+`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. A folder run additionally writes `<output>/batch-status.json` with all job states and failure details.
 
 ## Common workflows
 
@@ -99,9 +100,17 @@ output/interview/
 
 ### Folder mode
 
-`subtitle "/path/to/videos" --config /path/to/config.toml --offline` scans the folder recursively and processes one file at a time in a stable order. If a media file has a matching language-marked subtitle beside it (for example `lesson.en.srt` next to `lesson.mp4`), the subtitle is translated instead of re-transcribing the audio. A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
+`subtitle "/path/to/videos" --config /path/to/config.toml --offline` scans the folder recursively and plans all files as one batch. If a media file has a matching language-marked subtitle beside it (for example `lesson.en.srt` next to `lesson.mp4`), the subtitle is translated instead of re-transcribing the audio.
 
-If a run stops, fix the cause and run the same command again. Recognition resumes from completed ASR chunks, translation resumes from cached batches, and finished files are skipped. Keep each output's `.state/` directory until you no longer need to resume.
+Scheduling is resource-aware:
+
+- **Parallel audio prefetch (CPU/disk):** bounded FFmpeg workers extract 16 kHz mono audio for upcoming media jobs ahead of time. The default is `max(2, min(4, CPU cores // 4))` low-priority workers; set `--extract-workers N` to change it (`0` disables prefetch). Prefetched WAVs live under `.state/audio/` and are deleted after their transcript completes (kept after a stop so a rerun does not re-extract).
+- **Serial heavy lane (GPU):** speech recognition and translation still run one file at a time, because MLX recognition and a local LLM server share the same GPU/Metal memory. Translation batches inside a job already run with `[llm] workers`.
+- **Failures do not block the batch:** if one file fails, its error goes to `<name>/status.json`, remaining files continue, and the run finishes with a summary in `<output>/batch-status.json` and exit code `1`.
+
+A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
+
+To resume, rerun the same command. Completed pairs are skipped, failed or interrupted jobs are retried from their cached ASR chunks and translation batches, and pending jobs continue. Keep each output's `.state/` directory until you no longer need to resume.
 
 ### Manifest queue
 
@@ -192,6 +201,7 @@ Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KE
 | --- | --- |
 | `Configure [llm] base_url and model` | Create the config, pass `--config`, set the environment variables, or use `run --original-only` |
 | `Cannot lay out speech near Ns` | Update to the latest release; older builds failed on mixed-script or overlong ASR tokens. Rerun into the same output directory to reuse the cached transcript |
+| Some folder jobs failed | Read `<output>/batch-status.json` and the failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cache |
 | `Local ASR could not initialize` / no Metal device | Run in a normal Apple Silicon desktop session with GPU access; downloading weights again will not help |
 | Translation HTTP or connection error | Check endpoint, model, key, and network, then rerun into the same output directory |
 | Endpoint rejects JSON mode | Set `json_mode = false`; omit `qwen_thinking` unless the endpoint supports it |
@@ -208,6 +218,7 @@ Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KE
 ## Documentation
 
 - [CLI handbook](docs/cli.md) · [中文 CLI 手册](docs/cli.zh-CN.md) — every option, workflow, output file, exit code, and troubleshooting detail
+- [Architecture and technical notes](docs/architecture.md) · [架构与技术说明](docs/architecture.zh-CN.md) — module map, scheduling/resource model, cache keys, and resumption design
 - [Runnable examples](examples/README.md) — sample aligned subtitles and a credential-free config template
 - [Local agent skill](docs/skills.md) — install the maintained `subtitle-studio` skill for Codex-style agents
 - [CHANGELOG](CHANGELOG.md) — release history and behavior changes

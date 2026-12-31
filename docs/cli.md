@@ -53,11 +53,15 @@ subtitle lesson.en.srt
 subtitle make video.mp4 --source en --config /path/to/config.toml
 ```
 
-`subtitle INPUT` is shorthand for `subtitle make INPUT`. Media uses local ASR with source language detection (`auto`) unless you specify `--source`. A subtitle file needs a recognized final language suffix such as `.en.srt` or `.zh.vtt`; otherwise specify `--source CODE`. Folder inputs are scanned recursively and processed sequentially. When a media file and a matching language-marked subtitle have the same base name in one directory, the subtitle is preferred.
+`subtitle INPUT` is shorthand for `subtitle make INPUT`. Media uses local ASR with source language detection (`auto`) unless you specify `--source`. A subtitle file needs a recognized final language suffix such as `.en.srt` or `.zh.vtt`; otherwise specify `--source CODE`. When a media file and a matching language-marked subtitle have the same base name in one directory, the subtitle is preferred.
+
+Folder inputs are scanned recursively and planned as one batch. A bounded prefetch pool extracts 16 kHz mono audio for upcoming media files in parallel (`--extract-workers N`, default `max(2, min(4, CPU count // 4))`, `0` disables). Recognition and translation still run one file at a time in a single heavy lane, because both use the GPU/Metal and a local translation server shares that GPU. This overlaps CPU/disk audio extraction with GPU work without oversubscribing the machine, and prefetched audio is deleted once its transcript completes.
 
 For a single file, output defaults to a sibling `<input-stem>.subtitles` directory. For a folder, output defaults to a sibling `<folder-name>.subtitles` directory, preserving relative subfolders. Use `-o DIR` to choose an output root. Each output includes independent `.en.srt` and `.zh.srt`, a QA report, and a `.source.json` stamp. Rerunning with the same input and output skips a pair only when its source path, size, modification time, processing options, requested formats, and matching timecodes still agree. Use `--force` to regenerate it after changing the translation service or reviewing a result. Cache state remains in each output directory.
 
-`make` supports `--source`, `--config`, `--context`, `--offline`, `--also`, `--format`, `--asr-model`, `--aligner`, and `--audio-track`; SRT must be included in `--format`. Folder output must be outside the input folder. `--offline` only restricts ASR model downloads; translation still calls the configured endpoint. The lower-level `run` and `translate` commands remain available for precise control.
+If a job fails, the batch records the error in `<job>/status.json`, continues with the remaining files, and exits with status `1` after the summary. Rerunning the same command skips completed pairs and retries failed or interrupted ones from their cached ASR chunks and translation batches. `<output>/batch-status.json` lists every job state and the failure messages.
+
+`make` supports `--source`, `--config`, `--context`, `--offline`, `--also`, `--format`, `--asr-model`, `--aligner`, `--audio-track`, and `--extract-workers`; SRT must be included in `--format`. Folder output must be outside the input folder. `--offline` only restricts ASR model downloads; translation still calls the configured endpoint. The lower-level `run` and `translate` commands remain available for precise control.
 
 ## Choose a workflow
 
@@ -283,6 +287,17 @@ subtitle translate INPUT --source CODE [shared options]
 
 When `--name` is omitted, a final source-language suffix is removed from the input stem: `episode.en.srt --source en` produces the stem `episode`. The file `episode.draft.en.srt` becomes `episode.draft`. An explicit `--name` wins.
 
+### `make`
+
+```text
+subtitle make INPUT [--source CODE] [--config PATH] [--context TEXT]
+                    [--format LIST] [--also CODE] [--offline] [--force]
+                    [--asr-model ID_OR_DIR] [--aligner ID_OR_DIR]
+                    [--audio-track N] [--extract-workers N]
+```
+
+`make` is also available as the shorthand `subtitle INPUT`. It plans one file or a recursively discovered folder, routes each item to `translate` when a usable subtitle exists or `run` for media, and processes jobs in path order. Shared options match `run` and `translate`; `--force` ignores completed pairs, and `--extract-workers` sets the size of the parallel audio prefetch pool (`0`-`8`; `0` disables prefetch, default depends on the CPU count). Only one ASR/translation job runs at a time; extraction of the next few media files runs ahead of it in low-priority FFmpeg workers.
+
 ### `convert`
 
 ```text
@@ -393,12 +408,16 @@ output/interview/
   interview.en.vtt
   interview.zh.vtt
   interview.qa.json
+  status.json
   .state/
     lock
+    audio/<key>.wav
     asr/<job>/transcript.json
     asr/<job>/0001.json
     translations/<batch>.json
 ```
+
+For folder runs, the output root also contains `batch-status.json` with the latest counts, per-job states, and any failure messages. `audio/<key>.wav` is temporary prefetched audio, reused during extraction and ASR and removed after the transcript completes; it is kept after an interruption so a rerun does not extract again.
 
 The state layout is an implementation detail; keep the whole directory for resumption. Existing-subtitle jobs use translation state without an ASR transcript. A Spanish source also creates `interview.es.srt` and `.vtt`; each `--also` language adds files in every requested format. Plain text uses the same `<name>.<language>.txt` convention.
 
@@ -406,7 +425,7 @@ The state layout is an implementation detail; keep the whole directory for resum
 
 Before cutting cues, layout handles a few anomalous alignments: repeated words collapsed onto one timestamp are respread over their available span, and a single token wider than two lines is split into timed sub-words. Mixed-script text may wrap between wide characters; only an unspaced overlong token uses a character-level fallback, while ordinary spaced prose still wraps at word boundaries. If a legal cue still cannot be laid out, the job reports the time position.
 
-Rerun the same command with the same output directory to reuse completed ASR chunks and translation batches. A completed recognition transcript is reused when its job signature matches. The signature includes the resolved media path, size and modification time, source choice, model/aligner, context, audio track, and duration. Changing those can start a new ASR job. A new output directory has a new state directory. Translation caches depend on the actual cue payload, context, target, endpoint, model, and prompt settings.
+Rerun the same command with the same output directory to reuse completed ASR chunks and translation batches. A completed recognition transcript is reused when its job signature matches. The signature includes the resolved media path, size and modification time, source choice, model/aligner, context, audio track, and duration. Changing those can start a new ASR job. A new output directory has a new state directory. Translation caches depend on the actual cue payload, context, target, endpoint, model, and prompt settings. Folder runs also skip jobs whose source stamp and matching timecodes are complete and retry jobs whose `status.json` is `failed` or `interrupted`; the prefetched audio cache is keyed by media identity, audio track, and duration.
 
 Changing `--format` can reuse recognition. Changing `--replace` keeps the raw recognition cache but can change segmentation and trigger new translation batches. Changing the endpoint or model does not reuse another model's translation results. Do not remove `.state` until you no longer need resumption or word-timing provenance. Hugging Face model weights normally live separately under `~/.cache/huggingface/hub`.
 
@@ -455,6 +474,7 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | Wrong speech language on a short clip | Rerun with the real `--source` |
 | Audio stream selection fails | Inspect with `ffprobe`; use a valid zero-based `--audio-track` |
 | “Another run is writing” | Let the existing job finish or use a different output directory; do not delete its lock during a run |
+| Some folder jobs failed | Inspect `<output>/batch-status.json` and each failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cached transcripts and translation batches |
 | “Time ranges differ” or overlap validation fails | Correct the source timing or pair the matching files before continuing |
 | Long subtitles pass `check` | Read the warning counts and review flagged cues; use Studio's profile checks before delivery |
 | Browser video is blank | Create a browser-compatible preview and load it with `--media` |

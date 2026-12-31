@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from subtitle_cli.core import Cue
+from subtitle_cli.core import Cue, SubtitleError
 from subtitle_cli.formats import render
 from subtitle_cli.make import discover, process
 
@@ -51,7 +51,7 @@ class MakeTests(unittest.TestCase):
             def export(job):
                 self.assertEqual(job.command, "translate")
                 self.assertEqual(job.source, "en")
-                job.output.mkdir()
+                job.output.mkdir(parents=True, exist_ok=True)
                 for language in ("en", "zh"):
                     (job.output / f"lesson.{language}.srt").write_text(
                         render([Cue(500, 1800, "Hello.")], "srt")
@@ -64,6 +64,133 @@ class MakeTests(unittest.TestCase):
             stamp = json.loads((output / "lesson.source.json").read_text())
             self.assertEqual(stamp[0], str(source.resolve()))
             self.assertEqual(stamp[3], "en")
+
+    def test_folder_continues_after_failure_and_resumes_only_failed_job(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            for name in ("a", "b", "c"):
+                (folder / f"{name}.en.srt").write_text(
+                    render([Cue(500, 1800, "Hello.")], "srt")
+                )
+            output = Path(temporary) / "delivery"
+            args = SimpleNamespace(
+                input=folder,
+                output=output,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+            )
+            called = []
+            fail_b = [True]
+
+            def export(job):
+                called.append(job.input.name)
+                if job.input.name == "b.en.srt" and fail_b[0]:
+                    fail_b[0] = False
+                    raise SubtitleError("LLM HTTP 403")
+                job.output.mkdir(parents=True, exist_ok=True)
+                for language in ("en", "zh"):
+                    (job.output / f"{job.name}.{language}.srt").write_text(
+                        render([Cue(500, 1800, "Hello.")], "srt")
+                    )
+
+            with patch("subtitle_cli.cli.export_tracks", side_effect=export):
+                with self.assertRaises(SubtitleError) as result:
+                    process(args)
+                self.assertIn("b", str(result.exception))
+                self.assertEqual(called, ["a.en.srt", "b.en.srt", "c.en.srt"])
+                summary = json.loads((output / "batch-status.json").read_text())
+                self.assertEqual(summary["complete"], 2)
+                self.assertEqual(summary["failed"], 1)
+                self.assertEqual(summary["failures"][0]["name"], "b")
+                failed = json.loads(
+                    (output / "b" / "status.json").read_text()
+                )
+                self.assertEqual(failed["state"], "failed")
+                self.assertEqual(failed["error"], "LLM HTTP 403")
+
+                called.clear()
+                with patch("subtitle_cli.cli.export_tracks", side_effect=export):
+                    process(args)
+                self.assertEqual(called, ["b.en.srt"])
+                summary = json.loads((output / "batch-status.json").read_text())
+                self.assertEqual(summary["complete"], 3)
+                self.assertEqual(summary["failed"], 0)
+                self.assertEqual(
+                    json.loads((output / "b" / "status.json").read_text())["state"],
+                    "complete",
+                )
+
+    def test_folder_prefetches_audio_before_heavy_job(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            for name in ("a", "b"):
+                (folder / f"{name}.mp4").touch()
+            output = Path(temporary) / "delivery"
+            args = SimpleNamespace(
+                input=folder,
+                output=output,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=2,
+            )
+            extracted = []
+
+            def fake_audio_path(state, media, **kwargs):
+                return state / "audio" / f"{media.stem}.wav"
+
+            def fake_extract(media, state, **kwargs):
+                target = state / "audio" / f"{media.stem}.wav"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"wav")
+                extracted.append(media.stem)
+                return target
+
+            def export(job):
+                state = job.output / ".state"
+                self.assertTrue((state / "audio" / f"{job.name}.wav").is_file())
+                job.output.mkdir(parents=True, exist_ok=True)
+                for language in ("en", "zh"):
+                    (job.output / f"{job.name}.{language}.srt").write_text(
+                        render([Cue(500, 1800, "Hello.")], "srt")
+                    )
+
+            with (
+                patch(
+                    "subtitle_cli.make.transcript_cache_path",
+                    side_effect=lambda state, media, **kwargs: state
+                    / "asr"
+                    / "missing.json",
+                ),
+                patch(
+                    "subtitle_cli.make.audio_cache_path",
+                    side_effect=fake_audio_path,
+                ),
+                patch(
+                    "subtitle_cli.make.extract_audio", side_effect=fake_extract
+                ),
+                patch("subtitle_cli.cli.export_tracks", side_effect=export),
+            ):
+                process(args)
+            self.assertEqual(sorted(extracted), ["a", "b"])
 
 
 if __name__ == "__main__":

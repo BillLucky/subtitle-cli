@@ -12,7 +12,7 @@
 - **本地优先的语音识别。** Qwen3-ASR-1.7B 与 Qwen3-ForcedAligner-0.6B 通过 MLX 在 Apple Silicon 上运行。`--offline` 只使用已缓存权重，`--source` 可指定口语语言，`--source auto` 会按文件自动识别。
 - **自带翻译服务。** 既可接云端 Chat Completions API，也可接本机模型服务。配置一次写入 `~/.config/subtitle-cli/config.toml`，或用 `--config` 指定私有配置，或用环境变量覆盖。
 - **默认支持断点续跑。** 已完成的 ASR 分块与翻译批次缓存在 `.state/`。按 Ctrl+C 中断后，用同一命令、同一输出目录重跑即可接着做。
-- **面向真实批量任务。** `subtitle /path/to/folder` 会递归发现文件、逐个顺序处理，并跳过已完成的结果；`scripts/batch_subtitles.py` 提供清单队列、失败重试、单片状态文件与统一实时日志。
+- **面向真实批量任务。** `subtitle /path/to/folder` 会把整个文件夹规划成一个可续跑的批次：后续视频的音频提取在 CPU 上并行预取，语音识别与翻译共用一条串行的 GPU 重任务通道。单个文件失败会被记录并跳过，其余文件继续跑完；重跑同一命令即可从缓存重试失败项。需要按清单排队时仍可使用 `scripts/batch_subtitles.py`。
 - **校对与交付一站完成。** 波形试听、双轨同步改文字与时间码、拆分/合并预览、刷新后仍可撤销、术语表替换、行宽与读速检查、自定义交付规格、逐帧时间工具，以及基于文件的审阅交接。
 
 ## 环境要求
@@ -74,10 +74,11 @@ output/interview/
   interview.en.srt      # 英文字幕轨
   interview.zh.srt      # 简体中文字幕轨，时间码与英文一致
   interview.qa.json     # 每轨的排版、读速、时长警告计数
-  .state/               # ASR 分块与翻译缓存，续跑时请保留
+  status.json           # 单个任务的 running / complete / failed / interrupted 状态
+  .state/               # 音频预取、ASR 分块与翻译缓存，续跑时请保留
 ```
 
-`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。
+`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。文件夹运行还会在输出根目录写入 `batch-status.json`，记录全部任务状态与失败原因。
 
 ## 常用场景
 
@@ -99,9 +100,17 @@ output/interview/
 
 ### 文件夹模式
 
-`subtitle "/path/to/videos" --config /path/to/config.toml --offline` 会递归扫描文件夹，按稳定顺序逐个处理。若媒体旁边有同名的语言标记字幕（如 `lesson.mp4` 与 `lesson.en.srt`），会优先翻译该字幕而不重复识别音轨。源文件路径、大小、修改时间、选项与两轨时间码都一致时，已完成的配对会被跳过；更换模型或配置后需要重做时加 `--force`。输出默认放在输入旁边的 `<input>.subtitles`，也可以用 `-o` 指定输入目录之外的位置。
+`subtitle "/path/to/videos" --config /path/to/config.toml --offline` 会递归扫描文件夹，并把全部文件规划为一个批次。若媒体旁边有同名的语言标记字幕（如 `lesson.mp4` 与 `lesson.en.srt`），会优先翻译该字幕而不重复识别音轨。
 
-中途停止时，排除原因后用同一命令重跑：识别会从已完成的 ASR 分块继续，翻译会复用缓存的批次，已完成的文件自动跳过。在不再需要续跑之前，请保留每个输出目录中的 `.state/`。
+调度会按资源类型分工：
+
+- **并行音频预取（CPU/磁盘）：** 有界 FFmpeg 工作池提前为后续媒体任务提取 16 kHz 单声道音频。默认使用 `max(2, min(4, CPU 核数 // 4))` 个低优先级 worker；可用 `--extract-workers N` 调整（`0` 关闭预取）。预取 WAV 存放在 `.state/audio/`，转写完成后删除（中断时保留，重跑无需重新提取）。
+- **串行的重任务通道（GPU）：** 语音识别和翻译仍逐文件执行，因为 MLX 识别与本地 LLM 服务共享同一块 GPU/Metal 内存。任务内部的翻译批次已由 `[llm] workers` 并行。
+- **单个失败不阻塞批次：** 某文件失败时，错误写入 `<name>/status.json`，其余文件继续处理，结束时在 `<output>/batch-status.json` 生成总结并以状态码 `1` 退出。
+
+源文件路径、大小、修改时间、选项与两轨时间码都一致时，已完成的配对会被跳过；更换模型或配置后需要重做时加 `--force`。输出默认放在输入旁边的 `<input>.subtitles`，也可以用 `-o` 指定输入目录之外的位置。
+
+需要续跑时重跑同一命令即可：已完成配对自动跳过，失败或中断的任务从已缓存的 ASR 分块和翻译批次继续，未处理任务接着执行。在不再需要续跑之前，请保留每个输出目录中的 `.state/`。
 
 ### 清单队列
 
@@ -193,6 +202,7 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
 | --- | --- |
 | `Configure [llm] base_url and model` | 创建配置文件、传 `--config`、设置环境变量，或改用 `run --original-only` |
 | `Cannot lay out speech near Ns` | 升级到最新版本；旧版本遇到混合文字或超长 ASR token 会失败。用同一输出目录重跑可复用已缓存的转写稿 |
+| 文件夹中部分任务失败 | 查看 `<输出目录>/batch-status.json` 与失败任务的 `status.json`，修复原因后重跑同一命令；已完成任务会跳过，失败任务从缓存续跑 |
 | `Local ASR could not initialize` / 无 Metal 设备 | 在可访问 GPU 的正常 Apple Silicon 桌面会话中运行；重新下载权重无法解决 |
 | 翻译 HTTP 或连接错误 | 检查端点、模型、密钥和网络，再用同一输出目录重跑 |
 | 端点拒绝 JSON 模式 | 设置 `json_mode = false`；端点不支持时不要启用 `qwen_thinking` |
@@ -209,6 +219,7 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
 ## 文档
 
 - [中文 CLI 手册](docs/cli.zh-CN.md) · [English CLI handbook](docs/cli.md) —— 全部参数、工作流、输出文件、退出码与故障处理
+- [架构与技术说明](docs/architecture.zh-CN.md) · [Architecture and technical notes](docs/architecture.md) —— 模块划分、调度与资源模型、缓存键与续跑设计
 - [可运行样例](examples/README.md) —— 时间码一致的小字幕文件与不含凭据的配置模板
 - [本地 Agent 技能](docs/skills.md) —— 为 Codex 类 Agent 安装随仓库维护的 `subtitle-studio` 技能
 - [更新日志](CHANGELOG.md) —— 版本历史与行为变化

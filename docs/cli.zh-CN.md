@@ -53,11 +53,15 @@ subtitle lesson.en.srt
 subtitle make video.mp4 --source en --config /path/to/config.toml
 ```
 
-`subtitle INPUT` 等同于 `subtitle make INPUT`。媒体默认由本地 ASR 自动识别语言，也可用 `--source` 指定。字幕文件需有 `.en.srt`、`.zh.vtt` 等语言后缀；没有时显式指定 `--source CODE`。文件夹递归扫描、逐个顺序处理。同目录下媒体与同名的语言标记字幕并存时，优先用已有字幕。
+`subtitle INPUT` 等同于 `subtitle make INPUT`。媒体默认由本地 ASR 自动识别语言，也可用 `--source` 指定。字幕文件需有 `.en.srt`、`.zh.vtt` 等语言后缀；没有时显式指定 `--source CODE`。同目录下媒体与同名的语言标记字幕并存时，优先用已有字幕。
+
+文件夹会递归扫描并作为一个批次统一规划。一个有界的预取池会用低优先级 FFmpeg 并行提取后续媒体文件的 16 kHz 单声道音频（`--extract-workers N`，默认 `max(2, min(4, CPU 核数 // 4))`，设为 `0` 关闭）。语音识别和翻译仍在单个重任务通道里逐文件执行，因为两者都使用 GPU/Metal，本地翻译服务也共享同一块 GPU。这样把 CPU/磁盘密集的音频提取与 GPU 任务重叠起来，同时不会压垮笔记本；转写完成后预取的音频会被删除。
 
 单文件默认输出到旁边的 `<文件主名>.subtitles`；文件夹默认输出到旁边的 `<文件夹名>.subtitles`，保留相对路径。`-o DIR` 可以指定输出根目录。每项生成独立的 `.en.srt`、`.zh.srt`、QA 报告和 `.source.json`。同一源路径、大小、修改时间、处理参数、所需格式和中英时间码都匹配时重跑会跳过；切换翻译服务或人工复核后可用 `--force` 强制重做。缓存仍保留在输出目录。
 
-`make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner` 和 `--audio-track`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。需要更细的控制时继续使用 `run`、`translate`。
+单个任务失败时，批次会把错误写入该任务的 `status.json`，继续处理剩余文件，并在总结后以状态码 `1` 退出。用同一命令重跑会跳过已完成配对，并利用已缓存的 ASR 分块与翻译批次重试失败或中断的任务。`<输出目录>/batch-status.json` 会列出每个任务的状态和失败原因。
+
+`make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner`、`--audio-track` 和 `--extract-workers`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。需要更细的控制时继续使用 `run`、`translate`。
 
 ## 选择工作流
 
@@ -283,6 +287,17 @@ subtitle translate INPUT --source CODE [共用选项]
 
 未指定 `--name` 时，会去除输入主名称末尾的源语言后缀：`episode.en.srt --source en` 的输出主名称为 `episode`；`episode.draft.en.srt` 对应 `episode.draft`。显式提供的 `--name` 优先。
 
+### `make`
+
+```text
+subtitle make INPUT [--source CODE] [--config PATH] [--context TEXT]
+                    [--format LIST] [--also CODE] [--offline] [--force]
+                    [--asr-model ID_OR_DIR] [--aligner ID_OR_DIR]
+                    [--audio-track N] [--extract-workers N]
+```
+
+`make` 也可简写为 `subtitle INPUT`。它会规划单个文件或递归发现的文件夹：有可用字幕时路由到 `translate`，媒体则走 `run`，并按路径顺序处理。共用选项与 `run`、`translate` 一致；`--force` 忽略已完成配对，`--extract-workers` 设置并行音频预取池大小（`0`–`8`，`0` 关闭预取，默认值随 CPU 核数决定）。同一时刻只运行一个 ASR/翻译任务；后续若干媒体文件的音频提取会以低优先级 FFmpeg 提前并行进行。
+
 ### `convert`
 
 ```text
@@ -393,12 +408,16 @@ output/interview/
   interview.en.vtt
   interview.zh.vtt
   interview.qa.json
+  status.json
   .state/
     lock
+    audio/<key>.wav
     asr/<job>/transcript.json
     asr/<job>/0001.json
     translations/<batch>.json
 ```
+
+文件夹运行的输出根目录还会有 `batch-status.json`，记录最新计数、每个任务状态和失败原因。`audio/<key>.wav` 是临时预取音频，在提取与 ASR 阶段复用，转写完成后删除；若中途中断则会保留，重跑时不必重新提取。
 
 缓存内部布局属于实现细节，需要续跑时请保留整个目录。已有字幕翻译只有翻译缓存，没有 ASR transcript。西班牙语来源会额外生成 `interview.es.srt` 和 `.vtt`；每种 `--also` 语言都会生成全部请求格式的文件。纯文本同样使用 `<name>.<语言>.txt`。
 
@@ -406,7 +425,7 @@ output/interview/
 
 识别结果进入切句阶段时，会先处理少数异常对齐：折叠到同一时间戳的重复词会按可用时长重新分配，超过两行宽度的单个词会拆成带时间的子词。混合语种文本可按宽字符换行；只有没有空格的超长词才使用字符级兜底，正常带空格的英文句子仍在词边界换行。若仍无法排出合法字幕，任务会报告具体时间位置。
 
-相同命令、相同输出目录重新运行，会复用已完成的识别片段和翻译批次。完整识别结果的复用要求任务签名匹配，签名包括媒体绝对路径、文件大小和修改时间、源语言选项、模型与对齐器、上下文、音轨和处理时长。修改这些条件可能开始新的识别任务。新输出目录有独立缓存。翻译缓存则与实际字幕内容、上下文、目标语言、服务地址、模型和提示设置有关。
+相同命令、相同输出目录重新运行，会复用已完成的识别片段和翻译批次。完整识别结果的复用要求任务签名匹配，签名包括媒体绝对路径、文件大小和修改时间、源语言选项、模型与对齐器、上下文、音轨和处理时长。修改这些条件可能开始新的识别任务。新输出目录有独立缓存。翻译缓存则与实际字幕内容、上下文、目标语言、服务地址、模型和提示设置有关。文件夹批处理还会跳过源标记和时间码均已完成的配对，并重试 `status.json` 为 `failed` 或 `interrupted` 的任务；预取音频缓存按媒体身份、音轨和时长区分。
 
 修改 `--format` 可以复用识别结果。修改 `--replace` 保留原始识别缓存，但可能改变字幕切分并重新翻译。修改服务地址或模型时，不会复用其他模型的译文。需要断点续跑或追溯单词时间时，请保留 `.state`。Hugging Face 模型权重通常另外保存在 `~/.cache/huggingface/hub`。
 
@@ -455,6 +474,7 @@ Studio 的 Ctrl+C 属于正常服务关闭。将处理命令接入脚本时，�
 | 短片识别成错误语言 | 显式指定正确的 `--source` |
 | 音轨选择失败 | 用 `ffprobe` 检查，使用有效且从 0 开始的 `--audio-track` |
 | 提示 “Another run is writing” | 等待正在运行的任务，或换输出目录；不要删除运行中的锁 |
+| 文件夹中部分任务失败 | 查看 `<输出目录>/batch-status.json` 和失败任务的 `status.json`，修复原因后重跑同一命令；已完成任务会跳过，失败任务从缓存的转写稿与翻译批次续跑 |
 | 时间轴不一致或重叠校验失败 | 修复源时间轴，或重新选择正确配套的两份文件 |
 | 过长字幕仍通过 `check` | 检查提示数量并审校对应条目，交付前使用 Studio 的规范检查 |
 | 浏览器视频不显示 | 制作浏览器兼容的预览文件，通过 `--media` 加载 |

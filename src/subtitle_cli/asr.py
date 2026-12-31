@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
-import tempfile
+import threading
 import wave
 from pathlib import Path
 
@@ -15,6 +17,7 @@ ALIGNER = "Qwen/Qwen3-ForcedAligner-0.6B"
 SAMPLE_RATE = 16_000
 CHUNK_SECONDS = 95
 CACHE_VERSION = 1
+AUDIO_CACHE_VERSION = 1
 
 
 def resolve_model(model: str, offline: bool) -> str:
@@ -122,6 +125,111 @@ def remove_context_echo(transcript: dict, context: str) -> dict:
     return {**transcript, "parts": parts, "context_echo_words_removed": removed}
 
 
+def audio_cache_path(
+    state: Path,
+    media: Path,
+    *,
+    audio_track: int = 0,
+    duration: float | None = None,
+) -> Path:
+    """Return the cached 16 kHz mono WAV path for media extraction."""
+    media = media.resolve(strict=True)
+    stat = media.stat()
+    signature = [
+        AUDIO_CACHE_VERSION,
+        str(media),
+        stat.st_size,
+        stat.st_mtime_ns,
+        audio_track,
+        duration,
+    ]
+    key = hashlib.sha256(json.dumps(signature).encode()).hexdigest()[:20]
+    return state / "audio" / f"{key}.wav"
+
+
+def extract_audio(
+    media: Path,
+    state: Path,
+    *,
+    audio_track: int = 0,
+    duration: float | None = None,
+) -> Path:
+    """Extract a cached 16 kHz mono WAV, reusing a previous or prefetched file."""
+    media = media.resolve(strict=True)
+    dest = audio_cache_path(
+        state, media, audio_track=audio_track, duration=duration
+    )
+    if dest.is_file():
+        return dest
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = dest.with_name(
+        f"{dest.stem}.{os.getpid()}.{threading.get_ident()}.part.wav"
+    )
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(media)]
+    if duration is not None:
+        command += ["-t", str(duration)]
+    command += [
+        "-map",
+        f"0:a:{audio_track}",
+        "-vn",
+        "-af",
+        "aresample=async=1:first_pts=0",
+        "-ac",
+        "1",
+        "-ar",
+        str(SAMPLE_RATE),
+        "-c:a",
+        "pcm_s16le",
+        "-y",
+        str(temp),
+    ]
+    if nice := shutil.which("nice"):
+        command = [nice, "-n", "10", *command]
+    try:
+        subprocess.run(command, check=True)
+        os.replace(temp, dest)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def transcript_cache_path(
+    state: Path,
+    media: Path,
+    *,
+    source: str | None = None,
+    model: str = MODEL,
+    aligner: str = ALIGNER,
+    context: str = "",
+    audio_track: int = 0,
+    duration: float | None = None,
+    offline: bool = False,
+) -> Path:
+    """Locate the cached transcript for a media job, if any."""
+    from importlib.metadata import version
+
+    media = media.resolve(strict=True)
+    stat = media.stat()
+    resolved_model = resolve_model(model, offline)
+    resolved_aligner = resolve_model(aligner, offline)
+    signature = [
+        CACHE_VERSION,
+        version("mlx-qwen3-asr"),
+        str(media),
+        stat.st_size,
+        stat.st_mtime_ns,
+        source,
+        resolved_model,
+        resolved_aligner,
+        context,
+        audio_track,
+        duration,
+    ]
+    key = hashlib.sha256(json.dumps(signature).encode()).hexdigest()[:20]
+    return state / "asr" / key / "transcript.json"
+
+
 def capture(
     media: Path,
     state: Path,
@@ -171,82 +279,69 @@ def capture(
         progress("ASR: reusing completed transcript")
         return json.loads(complete.read_text(encoding="utf-8"))
 
-    progress("FFmpeg: extracting 16 kHz mono audio")
-    with tempfile.TemporaryDirectory(prefix="subtitle-audio-") as tmp:
-        wav = Path(tmp) / "audio.wav"
-        command = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(media)]
-        if duration is not None:
-            command += ["-t", str(duration)]
-        command += [
-            "-map",
-            f"0:a:{audio_track}",
-            "-vn",
-            "-af",
-            "aresample=async=1:first_pts=0",
-            "-ac",
-            "1",
-            "-ar",
-            str(SAMPLE_RATE),
-            "-c:a",
-            "pcm_s16le",
-            str(wav),
-        ]
-        subprocess.run(command, check=True)
-        parts = []
-        language = source
-        with wave.open(str(wav), "rb") as audio:
-            duration_ms = round(audio.getnframes() * 1000 / SAMPLE_RATE)
-            for index, (start, end) in enumerate(audio_chunks(audio), start=1):
-                saved = cache / f"{index:04d}.json"
-                lo, hi = start / SAMPLE_RATE, end / SAMPLE_RATE
-                label = f"ASR {index}: {lo:.1f}–{hi:.1f}s / {duration_ms / 1000:.1f}s"
-                if saved.exists():
-                    progress(label + " (cached)")
-                    part = json.loads(saved.read_text(encoding="utf-8"))
-                else:
-                    progress(label)
-                    audio.setpos(start)
-                    samples = np.frombuffer(audio.readframes(end - start), dtype="<i2")
-                    part = {
-                        "start": lo,
-                        "end": hi,
-                        "text": "",
-                        "words": [],
-                        "language": language,
-                    }
-                    if np.max(np.abs(samples.astype(np.int32))) > 16:
-                        result = transcribe(
-                            samples.astype(np.float32) / 32768,
-                            model=model,
-                            forced_aligner=aligner,
-                            language=LANGUAGES.get(language),
-                            context=context,
-                            return_timestamps=True,
+    wav = audio_cache_path(state, media, audio_track=audio_track, duration=duration)
+    if wav.exists():
+        progress("FFmpeg: reusing extracted 16 kHz mono audio")
+    else:
+        progress("FFmpeg: extracting 16 kHz mono audio")
+    wav = extract_audio(
+        media, state, audio_track=audio_track, duration=duration
+    )
+    parts = []
+    language = source
+    with wave.open(str(wav), "rb") as audio:
+        duration_ms = round(audio.getnframes() * 1000 / SAMPLE_RATE)
+        for index, (start, end) in enumerate(audio_chunks(audio), start=1):
+            saved = cache / f"{index:04d}.json"
+            lo, hi = start / SAMPLE_RATE, end / SAMPLE_RATE
+            label = f"ASR {index}: {lo:.1f}–{hi:.1f}s / {duration_ms / 1000:.1f}s"
+            if saved.exists():
+                progress(label + " (cached)")
+                part = json.loads(saved.read_text(encoding="utf-8"))
+            else:
+                progress(label)
+                audio.setpos(start)
+                samples = np.frombuffer(audio.readframes(end - start), dtype="<i2")
+                part = {
+                    "start": lo,
+                    "end": hi,
+                    "text": "",
+                    "words": [],
+                    "language": language,
+                }
+                if np.max(np.abs(samples.astype(np.int32))) > 16:
+                    result = transcribe(
+                        samples.astype(np.float32) / 32768,
+                        model=model,
+                        forced_aligner=aligner,
+                        language=LANGUAGES.get(language),
+                        context=context,
+                        return_timestamps=True,
+                    )
+                    detected = language or LANGUAGE_CODES.get(
+                        result.language.lower()
+                    )
+                    if result.truncated:
+                        raise SubtitleError(
+                            f"ASR output was truncated at {lo:.1f}s"
                         )
-                        detected = language or LANGUAGE_CODES.get(
-                            result.language.lower()
+                    if result.text.strip() and detected is None:
+                        raise SubtitleError(
+                            f"Unsupported detected language: {result.language}. Use --source to override."
                         )
-                        if result.truncated:
-                            raise SubtitleError(
-                                f"ASR output was truncated at {lo:.1f}s"
-                            )
-                        if result.text.strip() and detected is None:
-                            raise SubtitleError(
-                                f"Unsupported detected language: {result.language}. Use --source to override."
-                            )
-                        if result.text.strip() and not result.segments:
-                            raise SubtitleError(
-                                f"No word timestamps for speech at {lo:.1f}s"
-                            )
-                        part.update(
-                            text=result.text,
-                            words=result.segments or [],
-                            language=detected,
+                    if result.text.strip() and not result.segments:
+                        raise SubtitleError(
+                            f"No word timestamps for speech at {lo:.1f}s"
                         )
-                    write_json(saved, part)
-                if part["text"].strip():
-                    language = part["language"]
-                parts.append(part)
+                    part.update(
+                        text=result.text,
+                        words=result.segments or [],
+                        language=detected,
+                    )
+                write_json(saved, part)
+            if part["text"].strip():
+                language = part["language"]
+            parts.append(part)
 
     end_stat = media.stat()
     if (stat.st_size, stat.st_mtime_ns) != (end_stat.st_size, end_stat.st_mtime_ns):
@@ -255,4 +350,5 @@ def capture(
         raise SubtitleError("No speech with word timestamps was found")
     transcript = {"language": language, "duration_ms": duration_ms, "parts": parts}
     write_json(complete, transcript)
+    wav.unlink(missing_ok=True)
     return transcript

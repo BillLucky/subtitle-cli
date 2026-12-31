@@ -9,7 +9,7 @@ node --check src/subtitle_cli/studio/app.js
 
 For an editor change, open a small aligned SRT pair through `subtitle studio`. Check both exported tracks after editing and reloading. When working on timing, include an adjacent cue that shares a boundary.
 
-For CLI changes, update both [English](docs/cli.md) and [Chinese](docs/cli.zh-CN.md) handbooks, affected [examples](examples/README.md), and the [local skill](skills/subtitle-studio/SKILL.md). Keep the version in `pyproject.toml` and `uv.lock` aligned; `subtitle --version` reads the installed package metadata, so sync the environment after a version change. The skill calls the CLI directly rather than duplicating its logic.
+For CLI changes, update both [English](docs/cli.md) and [Chinese](docs/cli.zh-CN.md) handbooks, affected [examples](examples/README.md), and the [local skill](skills/subtitle-studio/SKILL.md). For scheduler, cache, or resumption changes, also update the [architecture notes](docs/architecture.md) and their [Chinese version](docs/architecture.zh-CN.md). Keep the version in `pyproject.toml` and `uv.lock` aligned; `subtitle --version` reads the installed package metadata, so sync the environment after a version change (`uv sync --locked --extra mlx` on Apple Silicon). The skill calls the CLI directly rather than duplicating its logic.
 
 ## Issue labels
 
