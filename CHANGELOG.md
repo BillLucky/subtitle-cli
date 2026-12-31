@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 — 2026-12-31
+
+- Progress lines on stderr now start with a local `[HH:MM:SS]` timestamp, so a long unattended log shows exactly when each stage started and finished.
+- While a job runs, its `status.json` and the batch roll-up carry `stage` (`extract`, `asr`, `segment`, `translate`), `value`, `total`, and `unit` (seconds or cues) for the current step; a `SIGTERM` stop is recorded as `interrupted` just like Ctrl+C.
+- Folder runs now also write `<output>/batch-report.md`: a Markdown table with per-job state, duration, cue count, reading-speed/short-cue counts for both tracks, untranslated cues, and errors.
+- Short cues now use all silence before the next cue (up to the reading-time target) instead of extending by at most 450 ms; this reduced `brief` flags without moving speech or overlapping cues.
+- A single cue that keeps failing translation validation now keeps its source text, is listed in `<name>.qa.json` under `untranslated`, logs a warning, and lets the job finish; the fallback is not cached, so rerunning retries it. Connection failures still fail the job so a dead endpoint never yields an all-source subtitle silently.
+- Tests: 66 passing, including stage progress, Markdown report, translation fallback and full-gap cue extension.
+
 ## 0.5.2 — 2026-12-31
 
 - `batch-status.json` is now rewritten atomically after the plan and after every job transition (running, complete, failed, interrupted), so progress stays accurate while a batch runs and after a kill. It adds a `running` count and per-job `started`, `finished`, `seconds`, `cues`, and `error` fields; `<job>/status.json` carries the same timing and cue fields.

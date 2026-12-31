@@ -48,9 +48,10 @@ cat "/path/to/output/<任务名>/status.json"
 
 - `batch-status.json` 在计划生成、任务开始、完成、失败、中断以及批次结束时都会原子重写一次。
   进程即使被强杀，留下的快照仍准确反映已完成情况。
-- 每个任务条目带有 `state`、`started`、`finished`、`seconds`、`cues`（已知时），失败或中断时
-  附带 `error`。任务目录内的 `status.json` 记录同一任务的这些字段。
-- 日志每完成一个任务多一行：`[i/N] Complete: <文件> (547 cues, 16m48s)`。可以用最近几个
+- 每个任务条目带有 `state`、`started`、`finished`、`seconds`、`cues`（已知时），运行中附带
+  `stage`/`value`/`total`/`unit`，失败或中断时附带 `error`。任务目录内的 `status.json` 记录同一任务的这些字段。
+- 批次结束（或中断）时写入 `<output>/batch-report.md`：每个任务一行，含耗时、条数、各轨 `fast`/`brief` 数量、未翻译条目与错误。
+- 每行日志都以本地时间 `[HH:MM:SS]` 开头，每完成一个任务多一行 `[i/N] Complete: <文件> (547 cues, 16m48s)`。可以用最近几个
   任务的耗时估算剩余时间；翻译耗时随字幕条数变化，所以一部很长但说话稀疏的视频会远快于
   它的时长。
 

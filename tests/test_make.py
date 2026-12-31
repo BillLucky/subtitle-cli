@@ -208,6 +208,110 @@ class MakeTests(unittest.TestCase):
             self.assertIn("finished", status)
             self.assertGreaterEqual(status["seconds"], 0)
 
+    def test_running_job_records_stage_and_progress(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            (folder / "a.en.srt").write_text(
+                render([Cue(500, 1800, "Hello.")], "srt")
+            )
+            output = Path(temporary) / "delivery"
+            args = SimpleNamespace(
+                input=folder,
+                output=output,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+            )
+            seen = {}
+
+            def export(job):
+                job.emit("Translation en→zh: 120/480 cues")
+                seen["status"] = json.loads(
+                    (job.output / "status.json").read_text()
+                )
+                seen["batch"] = json.loads(
+                    (output / "batch-status.json").read_text()
+                )
+                job.output.mkdir(parents=True, exist_ok=True)
+                for language in ("en", "zh"):
+                    (job.output / f"{job.name}.{language}.srt").write_text(
+                        render([Cue(500, 1800, "Hello.")], "srt")
+                    )
+
+            with patch("subtitle_cli.cli.export_tracks", side_effect=export):
+                process(args)
+            self.assertEqual(seen["status"]["stage"], "translate")
+            self.assertEqual(
+                (seen["status"]["value"], seen["status"]["total"], seen["status"]["unit"]),
+                (120, 480, "cues"),
+            )
+            running = [job for job in seen["batch"]["jobs"] if job["state"] == "running"]
+            self.assertEqual(running[0]["stage"], "translate")
+            self.assertEqual(running[0]["value"], 120)
+            self.assertEqual(
+                json.loads((output / "a" / "status.json").read_text())["state"],
+                "complete",
+            )
+
+    def test_folder_writes_markdown_report(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            (folder / "a.en.srt").write_text(
+                render([Cue(500, 1800, "Hello.")], "srt")
+            )
+            output = Path(temporary) / "delivery"
+            args = SimpleNamespace(
+                input=folder,
+                output=output,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+            )
+
+            def export(job):
+                job.output.mkdir(parents=True, exist_ok=True)
+                for language in ("en", "zh"):
+                    (job.output / f"{job.name}.{language}.srt").write_text(
+                        render([Cue(500, 1800, "Hello.")], "srt")
+                    )
+                (job.output / f"{job.name}.qa.json").write_text(
+                    json.dumps(
+                        {
+                            "cues_per_track": 1,
+                            "tracks": {
+                                "en": {"layout": [], "fast": [1], "brief": []},
+                                "zh": {"layout": [], "fast": [], "brief": [1]},
+                            },
+                            "untranslated": [],
+                        }
+                    )
+                )
+
+            with patch("subtitle_cli.cli.export_tracks", side_effect=export):
+                process(args)
+            report = (output / "batch-report.md").read_text()
+            self.assertIn("| # | Job | State |", report)
+            self.assertIn("| 1 | a | complete |", report)
+            self.assertIn("Review these cues", report)
+
     def test_duration_formatter(self):
         from subtitle_cli.make import _duration
 

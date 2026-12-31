@@ -272,6 +272,7 @@ def translate(
         target="Simplified Chinese" if target == "zh" else LANGUAGES[target],
     )
     lines = [" ".join(cue.text.split()) for cue in cues]
+    fallbacks: list[dict] = []
 
     def scope(start: int, end: int):
         ids = list(range(start + 1, end + 1))
@@ -386,12 +387,23 @@ def translate(
                                 return [
                                     Cue(cues[start].start, cues[start].end, formatted)
                                 ]
-                        raise SubtitleError(
-                            f"Translation failed for cue {ids[0]}: {exc}"
-                        ) from None
+                        fallbacks.append(
+                            {
+                                "id": ids[0],
+                                "target": target,
+                                "text": lines[start],
+                                "error": str(exc),
+                            }
+                        )
+                        progress(
+                            f"Translation {source}→{target}: cue {ids[0]} kept in source language ({exc})"
+                        )
+                        return [cues[start]]
+                    before = len(fallbacks)
                     mid = (start + end) // 2
                     result = group(start, mid) + group(mid, end)
-                    write_json(saved, [cue.text for cue in result])
+                    if len(fallbacks) == before:
+                        write_json(saved, [cue.text for cue in result])
                     return result
         raise AssertionError("Translation retry loop exited unexpectedly")
 
@@ -412,4 +424,12 @@ def translate(
                     progress(
                         f"Translation {source}→{target}: {len(output)}/{len(cues)} cues"
                     )
+    report = cache / f"untranslated.{source}-{target}.json"
+    if fallbacks:
+        write_json(
+            report,
+            {"source": source, "target": target, "cues": fallbacks},
+        )
+    else:
+        report.unlink(missing_ok=True)
     return output

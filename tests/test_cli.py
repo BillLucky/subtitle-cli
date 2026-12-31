@@ -44,6 +44,51 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((target / "result.vtt").read_text().startswith("WEBVTT"))
 
+    def test_translate_keeps_source_cue_and_reports_when_llm_keeps_failing(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "demo.en.srt"
+            source.write_text(
+                "1\n00:00:00,500 --> 00:00:01,800\nHello there.\n", encoding="utf-8"
+            )
+            config = root / "config.toml"
+            config.write_text(
+                '[llm]\nbase_url = "http://localhost:9/v1"\nmodel = "m"\n',
+                encoding="utf-8",
+            )
+            output = root / "out"
+            stderr = io.StringIO()
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "subtitle",
+                        "translate",
+                        str(source),
+                        "--source",
+                        "en",
+                        "--name",
+                        "demo",
+                        "--config",
+                        str(config),
+                        "-o",
+                        str(output),
+                    ],
+                ),
+                patch("subtitle_cli.translate.request", return_value="{}"),
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                code = main()
+            self.assertEqual(code, 0)
+            self.assertIn("Hello there.", (output / "demo.zh.srt").read_text())
+            report = json.loads((output / "demo.qa.json").read_text())
+            self.assertEqual(report["untranslated"][0]["text"], "Hello there.")
+            self.assertIn("kept in source language", stderr.getvalue())
+
     def test_skill_runner_reports_an_invalid_project_override(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(

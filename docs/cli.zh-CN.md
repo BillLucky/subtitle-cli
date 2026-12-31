@@ -59,7 +59,7 @@ subtitle make video.mp4 --source en --config /path/to/config.toml
 
 单文件默认输出到旁边的 `<文件主名>.subtitles`；文件夹默认输出到旁边的 `<文件夹名>.subtitles`，保留相对路径。`-o DIR` 可以指定输出根目录。每项生成独立的 `.en.srt`、`.zh.srt`、QA 报告和 `.source.json`。同一源路径、大小、修改时间、处理参数、所需格式和中英时间码都匹配时重跑会跳过；切换翻译服务或人工复核后可用 `--force` 强制重做。缓存仍保留在输出目录。
 
-单个任务失败时，批次会把错误写入该任务的 `status.json`，继续处理剩余文件，并在总结后以状态码 `1` 退出。用同一命令重跑会跳过已完成配对，并利用已缓存的 ASR 分块与翻译批次重试失败或中断的任务。`<输出目录>/batch-status.json` 会列出每个任务的状态、起止时间、耗时、字幕条数与失败原因，并在每次任务状态变化后原子重写，运行中即可查看实时进度。每完成一个任务，日志还会打印 `[i/N] Complete: <文件> (547 条, 16m48s)`。监控方法与调参经验见 [长时间批处理运维](operations.zh-CN.md)。
+单个任务失败时，批次会把错误写入该任务的 `status.json`，继续处理剩余文件，并在总结后以状态码 `1` 退出。用同一命令重跑会跳过已完成配对，并利用已缓存的 ASR 分块与翻译批次重试失败或中断的任务。`<输出目录>/batch-status.json` 会列出每个任务的状态、起止时间、耗时、字幕条数与失败原因，并在每次任务状态变化后原子重写，运行中即可查看实时进度。任务运行期间，其 `status.json` 与批次条目还会记录当前 `stage`（`extract`、`asr`、`segment`、`translate`）以及 `value`、`total`、`unit`。日志行前缀本地时间 `[HH:MM:SS]`，收到 `SIGTERM` 会记为 `interrupted`，完成任务打印 `[i/N] Complete: <文件> (547 条, 16m48s)`；文件夹运行还会写入 `<output>/batch-report.md` 复核表格。监控方法与调参经验见 [长时间批处理运维](operations.zh-CN.md)。
 
 `make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner`、`--audio-track` 和 `--extract-workers`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。需要更细的控制时继续使用 `run`、`translate`。
 
@@ -417,11 +417,11 @@ output/interview/
     translations/<batch>.json
 ```
 
-文件夹运行的输出根目录还会有 `batch-status.json`，包含实时计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、每个任务条目（`state`、`started`、`finished`、`seconds`、`cues`，失败时带 `error`）和失败信息。任务目录内的 `status.json` 保存该任务的同类字段。`audio/<key>.wav` 是临时预取音频，在提取与 ASR 阶段复用，转写完成后删除；若中途中断则会保留，重跑时不必重新提取。
+文件夹运行的输出根目录还会有 `batch-status.json`，包含实时计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、每个任务条目（`state`、`started`、`finished`、`seconds`、`cues`、`stage`、`value`、`total`、`unit`，失败时带 `error`）和失败信息，以及 `batch-report.md`（Markdown 复核表）。任务目录内的 `status.json` 保存该任务的同类字段。`audio/<key>.wav` 是临时预取音频，在提取与 ASR 阶段复用，转写完成后删除；若中途中断则会保留，重跑时不必重新提取。
 
 缓存内部布局属于实现细节，需要续跑时请保留整个目录。已有字幕翻译只有翻译缓存，没有 ASR transcript。西班牙语来源会额外生成 `interview.es.srt` 和 `.vtt`；每种 `--also` 语言都会生成全部请求格式的文件。纯文本同样使用 `<name>.<语言>.txt`。
 
-`*.qa.json` 包含源语言、每轨条数、可获得的媒体时长，以及各轨 `layout`、`fast`、`brief` 提示对应的字幕序号，从 1 开始。它还记录原文拼写替换和已移除的无时间戳上下文回声词数量。这与 Studio 按交付规范生成的报告是两种报告。
+`*.qa.json` 包含源语言、每轨条数、可获得的媒体时长，以及各轨 `layout`、`fast`、`brief` 提示对应的字幕序号，从 1 开始。它还记录原文拼写替换、已移除的无时间戳上下文回声词数量，以及 `untranslated`（单条字幕反复校验失败时保留的原文，重跑会重试）。这与 Studio 按交付规范生成的报告是两种报告。
 
 识别结果进入切句阶段时，会先处理少数异常对齐：折叠到同一时间戳的重复词会按可用时长重新分配，超过两行宽度的单个词会拆成带时间的子词。混合语种文本可按宽字符换行；只有没有空格的超长词才使用字符级兜底，正常带空格的英文句子仍在词边界换行。若仍无法排出合法字幕，任务会报告具体时间位置。
 

@@ -78,7 +78,7 @@ output/interview/
   .state/               # 音频预取、ASR 分块与翻译缓存，续跑时请保留
 ```
 
-`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。文件夹运行还会在输出根目录写入 `batch-status.json`，每次任务状态变化都会原子刷新，记录每个任务的状态、起止时间、耗时、字幕条数与失败原因。
+`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。文件夹运行还会在输出根目录写入 `batch-status.json`（每次任务状态变化原子刷新，记录状态、起止时间、耗时、字幕条数、当前阶段/进度与失败原因）和 `batch-report.md`（复核表格：各轨读速与过短字幕数、未翻译条目、错误）。
 
 ## 常用场景
 
@@ -107,7 +107,7 @@ output/interview/
 - **并行音频预取（CPU/磁盘）：** 有界 FFmpeg 工作池提前为后续媒体任务提取 16 kHz 单声道音频。默认使用 `max(2, min(4, CPU 核数 // 4))` 个低优先级 worker；可用 `--extract-workers N` 调整（`0` 关闭预取）。预取 WAV 存放在 `.state/audio/`，转写完成后删除（中断时保留，重跑无需重新提取）。
 - **串行的重任务通道（GPU）：** 语音识别和翻译仍逐文件执行，因为 MLX 识别与本地 LLM 服务共享同一块 GPU/Metal 内存。任务内部的翻译批次已由 `[llm] workers` 并行。
 - **单个失败不阻塞批次：** 某文件失败时，错误写入 `<name>/status.json`，其余文件继续处理，结束时在 `<output>/batch-status.json` 生成总结并以状态码 `1` 退出。
-- **实时状态与续跑：** `batch-status.json` 在每次任务状态变化（开始、完成、失败、中断）后原子重写，即使进程被杀，进度和 `running`/`pending` 计数依然准确；日志还会为每个完成任务打印 `[i/N] Complete: <文件> (547 条, 16m48s)`。用同一命令重跑会跳过已完成配对，并从缓存重试失败或中断的任务。监控命令与真实 28 个视频批次的调参经验见 [长时间批处理运维](docs/operations.zh-CN.md)。
+- **实时状态与续跑：** 日志行以 `[HH:MM:SS]` 开头；`batch-status.json` 在每次任务状态变化（开始、完成、失败、中断）后原子重写，运行中还会显示当前 `stage` 与 `value`/`total` 进度；完成任务打印 `[i/N] Complete: <文件> (547 条, 16m48s)`；收到 `SIGTERM` 也会记为 `interrupted`。用同一命令重跑会跳过已完成配对，并从缓存重试失败或中断的任务。单条字幕反复翻译失败时保留原文并列入 `untranslated`，不再拖死整个任务。监控命令与真实 28 个视频批次的调参经验见 [长时间批处理运维](docs/operations.zh-CN.md)。
 
 源文件路径、大小、修改时间、选项与两轨时间码都一致时，已完成的配对会被跳过；更换模型或配置后需要重做时加 `--force`。输出默认放在输入旁边的 `<input>.subtitles`，也可以用 `-o` 指定输入目录之外的位置。
 
@@ -145,7 +145,7 @@ caffeinate -i nice -n 10 python3 scripts/batch_subtitles.py manifest.json \
 
 - `--offline` 只限制 ASR 模型下载，翻译仍会请求配置的接口。
 - 续跑只需对同一清单、同一输出目录重跑。已有中英字幕且通过 `check` 的视频会被跳过。
-- `check` 只验证结构与两轨时间码一致；`.qa.json` 中的 `fast`、`brief`、`layout` 警告仍需要人工复听或在 Studio 中处理。
+- `check` 只验证结构与两轨时间码一致；`.qa.json` 与 `batch-report.md` 中的 `fast`、`brief`、`layout`、`untranslated` 仍需复核。切句阶段已会让短字幕借用后续空隙延长到舒适阅读时长。
 
 ## 在 Studio 中校对与交付
 

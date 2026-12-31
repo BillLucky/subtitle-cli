@@ -61,12 +61,14 @@ subtitle INPUT
 - `layout.py` 在切句前修复异常对齐：折叠到同一时间戳的重复词按可用时长重新分布，宽度超过两行的单个 token 拆成带时间的子词。
 - 切句使用基于词边界的动态规划，约束包括显示宽度（全角汉字通常占两列）、每行/每句行数限制与时长限制。
 - 混合文字可在宽字符之间换行；只有不含空格的超长 token 使用字符级兜底，带空格的正常句子仍在词边界换行。仍无法排出合法字幕时报告 `Cannot lay out speech near Ns`。
+- 切句后，过短字幕会借用后续空隙延长到阅读时长目标（24 列/秒，最低 850ms），上限为下一句开始时间与 `MAX_DURATION`，不会重叠或移动语音。
 
 ### 翻译
 
 - `translate.py` 把 24 条字幕作为一批，连同相邻对白、字幕时长和术语上下文发送到 `<base_url>/chat/completions`。
 - 响应会校验 id 是否齐全、归一化空白并检查换行宽度。超长草稿会触发修正轮次，必要时调用 `shorten` 生成更短候选；仍失败的批次会递归拆半重试。
 - 拆分成功的子批次结果会回写到父批次缓存，续跑时直接复用而不是重试整组。本地模型把中文引号当 JSON 字符串分隔符时，会在解析前修复。
+- 单条字幕在拆分与 `shorten` 后仍校验失败时，保留原文并记录到 `translations/untranslated.<source>-<target>.json` 与 `.qa.json`，任务继续完成。该降级结果不写缓存，包含它的父批次也不缓存，重跑会重试；连接与瞬态错误仍会让任务失败。
 - 翻译缓存键包含提示词版本、服务地址、模型、thinking/JSON 模式、源语言与目标语言，以及完整字幕载荷（文本、时间、相邻句、上下文）。
 - 配置按 `--config`、`$XDG_CONFIG_HOME/subtitle-cli/config.toml`（默认 `~/.config`）的顺序加载，`SUBTITLE_LLM_*` 环境变量会覆盖单个键。非瞬态 HTTP 错误会指出请求地址、模型与配置来源（文件路径及被覆盖的键名），但不会泄露凭据。
 
@@ -94,8 +96,9 @@ subtitle INPUT
 
 ### 状态文件
 
-- `<输出>/<name>/status.json`：`running`、`complete`、`failed` 或 `interrupted`，附带开始/结束时间、耗时秒数、完成任务的字幕条数、输入、输出与错误信息。
-- `<输出>/batch-status.json`：实时批次计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、失败列表以及每个任务的状态、耗时与字幕条数。它在计划生成后以及每次任务状态变化后原子重写，因此进程被杀也能留下准确快照。字段参考与实战经验见[长时间批处理运维](operations.zh-CN.md)。
+- `<输出>/<name>/status.json`：`running`、`complete`、`failed` 或 `interrupted`，附带开始/结束时间、耗时秒数、完成任务的字幕条数、输入、输出与错误信息；运行中还会记录当前 `stage`/`value`/`total`/`unit`。
+- `<输出>/batch-status.json`：实时批次计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、失败列表以及每个任务的状态、耗时、字幕条数与阶段进度。
+- `<output>/batch-report.md`：文件夹批次的 Markdown 复核表（状态、耗时、条数、各轨 fast/brief 数、未翻译条目、错误）。它在计划生成后以及每次任务状态变化后原子重写，因此进程被杀也能留下准确快照。字段参考与实战经验见[长时间批处理运维](operations.zh-CN.md)。
 - `<name>.source.json`（`make` 生成）：用于判断配对是否完成的源文件标记与参数。
 - `.state/lock`：每个输出目录的 `flock`；第二个写入者会收到 `Another run is writing`。
 
@@ -113,7 +116,7 @@ subtitle INPUT
 ## 测试与验证
 
 - 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（61 项）。
-- `make` 测试通过模拟重任务通道验证失败隔离、带耗时与字幕条数的 `batch-status.json` 实时更新、重跑跳过已完成任务以及音频预取就绪；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源记录与 HTTP 错误诊断。
+- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json` 实时更新（含阶段进度）、重跑跳过已完成任务、音频预取就绪与 Markdown 报告；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源、HTTP 诊断、未翻译降级与整段空隙延展。共 66 项测试。
 - 浏览器脚本语法检查：`node --check src/subtitle_cli/studio/app.js`。
 - 环境变化后的真实 ASR 冒烟测试：`uv sync --locked --extra mlx`，再对示例媒体运行 `--duration 5 --offline --original-only`。
 

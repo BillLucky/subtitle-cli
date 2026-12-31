@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -19,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .asr import ALIGNER, MODEL, audio_cache_path, extract_audio, transcript_cache_path
-from .core import LANGUAGES, SubtitleError, write_json
+from .core import LANGUAGES, SubtitleError, atomic_write, write_json
 from .formats import read_cues
 
 MEDIA = {".mp4", ".mkv", ".mov", ".webm", ".mp3", ".m4a", ".wav", ".flac"}
@@ -47,6 +49,37 @@ def _cue_count(job: dict) -> int | None:
         return len(read_cues(job["directory"] / f"{job['name']}.en.srt"))
     except (OSError, SubtitleError, ValueError):
         return None
+
+
+ASR_PROGRESS = re.compile(r"^ASR \d+: [\d.]+–([\d.]+)s / ([\d.]+)s")
+TRANSLATION_PROGRESS = re.compile(r"^Translation \S+→\S+: (\d+)/(\d+) cues")
+
+
+def stage_progress(message: str) -> dict | None:
+    """Translate a progress line into the stage fields stored in status.json."""
+    if match := ASR_PROGRESS.match(message):
+        return {
+            "stage": "asr",
+            "value": float(match.group(1)),
+            "total": float(match.group(2)),
+            "unit": "seconds",
+        }
+    if match := TRANSLATION_PROGRESS.match(message):
+        return {
+            "stage": "translate",
+            "value": int(match.group(1)),
+            "total": int(match.group(2)),
+            "unit": "cues",
+        }
+    if message.startswith("Segmenting "):
+        return {"stage": "segment"}
+    if message.startswith("FFmpeg:"):
+        return {"stage": "extract"}
+    return None
+
+
+def _raise_interrupt(_signum, _frame):
+    raise KeyboardInterrupt
 
 
 def default_extract_workers() -> int:
@@ -196,6 +229,7 @@ class AudioPrefetcher:
 def _job_namespace(job: dict) -> SimpleNamespace:
     args = SimpleNamespace()
     args.command = "translate" if job["subtitle"] else "run"
+    args.emit = job.get("emit")
     args.input = job["source"]
     args.output = job["directory"]
     args.name = job["name"]
@@ -213,6 +247,73 @@ def _job_namespace(job: dict) -> SimpleNamespace:
         args.offline = job["offline"]
         args.original_only = False
     return args
+
+
+def _qa(job: dict) -> dict:
+    path = job["directory"] / f"{job['name']}.qa.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _cell(value: object) -> str:
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def write_markdown_report(root: Path, summary: dict, jobs: list[dict]) -> Path | None:
+    """Write a review summary for a folder run; ignore read-only output roots."""
+    rows = [
+        "# Subtitle batch report",
+        "",
+        f"- Updated: {summary['updated']}",
+        f"- Jobs: {summary['total']} · complete {summary['complete']} · "
+        f"failed {summary['failed']} · pending {summary['pending']}",
+        "",
+        "| # | Job | State | Time | Cues | en fast | en brief | zh fast | zh brief | Untranslated | Notes |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    entries = {entry["index"]: entry for entry in summary["jobs"]}
+    for job in jobs:
+        entry = entries.get(job["index"], {})
+        qa = _qa(job)
+        tracks = qa.get("tracks", {}) if isinstance(qa.get("tracks"), dict) else {}
+        en = tracks.get("en", {})
+        zh = tracks.get("zh", {})
+        notes = []
+        if entry.get("error"):
+            notes.append(f"error: {entry['error']}")
+        if qa.get("untranslated"):
+            notes.append(f"{len(qa['untranslated'])} cue(s) kept in source language")
+        line = [
+            str(job["index"]),
+            _cell(job["name"]),
+            str(entry.get("state", "pending")),
+            _duration(entry.get("seconds", 0)) if "seconds" in entry else "",
+            str(qa.get("cues_per_track", entry.get("cues", ""))),
+            str(len(en.get("fast", []))) if en else "",
+            str(len(en.get("brief", []))) if en else "",
+            str(len(zh.get("fast", []))) if zh else "",
+            str(len(zh.get("brief", []))) if zh else "",
+            str(len(qa.get("untranslated", []))) if qa else "",
+            _cell("; ".join(notes)),
+        ]
+        rows.append("| " + " | ".join(line) + " |")
+    rows += [
+        "",
+        "`fast` = reading speed above 24 display columns per second; "
+        "`brief` = displayed under 0.83s. Review these cues in Subtitle Studio. "
+        "Full machine-readable state lives in `batch-status.json`.",
+        "",
+    ]
+    path = root / "batch-report.md"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, "\n".join(rows))
+    except OSError:
+        return None
+    return path
 
 
 def process(args) -> None:
@@ -330,7 +431,17 @@ def process(args) -> None:
                 "output": str(job["directory"]),
                 "state": state,
             }
-            for key in ("started", "finished", "seconds", "cues", "error"):
+            for key in (
+                "started",
+                "finished",
+                "seconds",
+                "cues",
+                "error",
+                "stage",
+                "value",
+                "total",
+                "unit",
+            ):
                 if key in record:
                     entry[key] = record[key]
             entries.append(entry)
@@ -382,6 +493,11 @@ def process(args) -> None:
         except Exception:
             return False
 
+    try:
+        previous_term = signal.signal(signal.SIGTERM, _raise_interrupt)
+    except (ValueError, OSError):
+        previous_term = None
+
     prefetcher = AudioPrefetcher(
         extract_workers, extract_workers + 1, progress=progress
     )
@@ -420,6 +536,18 @@ def process(args) -> None:
             write_json(status_path, record)
             records[index] = record
             save_summary()
+
+            def report(message: str) -> None:
+                progress(message)
+                update = stage_progress(message)
+                if update is None:
+                    return
+                record.update(update)
+                write_json(status_path, record)
+                records[index] = record
+                save_summary()
+
+            job["emit"] = report
             try:
                 export_tracks(_job_namespace(job))
                 write_json(
@@ -496,7 +624,16 @@ def process(args) -> None:
             )
     finally:
         prefetcher.close()
+        if previous_term is not None:
+            try:
+                signal.signal(signal.SIGTERM, previous_term)
+            except (ValueError, OSError):
+                pass
         summary = save_summary()
+        if input_path.is_dir():
+            report_path = write_markdown_report(root, summary, jobs)
+            if report_path is not None:
+                progress(f"Report: {report_path}")
         progress(
             f"Batch summary: {summary['complete']}/{len(jobs)} complete, "
             f"{summary['failed']} failed, {summary['pending']} pending"

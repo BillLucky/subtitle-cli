@@ -61,12 +61,14 @@ subtitle INPUT
 - `layout.py` repairs noisy aligner output before segmentation: repeated words collapsed onto one timestamp are redistributed over their available span, and a single token wider than two subtitle lines is split into timed sub-words.
 - Cue segmentation is a dynamic-programming cut over word boundaries using display width (a full-width Han character is two columns), line limits, and duration limits.
 - Mixed-script text may wrap between wide characters; only an unspaced overlong token uses character-level fallback, while spaced prose keeps word boundaries. A cue that still cannot be laid out raises `Cannot lay out speech near Ns`.
+- After cutting, short cues borrow the following silence up to their reading-time target (24 display columns per second, minimum 850 ms), capped at the next cue's start and at `MAX_DURATION`. This never overlaps cues or moves speech.
 
 ### Translation
 
 - `translate.py` sends 24-cue batches with neighboring dialogue, cue durations, and terminology context to `<base_url>/chat/completions`.
 - Results are validated against requested IDs, normalized, and wrapped. Oversize drafts trigger a correction round and, if needed, a `shorten` request; a batch that still fails is split in half recursively.
 - Successful sub-batch results are written back to the parent batch cache, so a resumed run reuses them instead of retrying the same group. Smart quotes used as JSON string delimiters are repaired before parsing.
+- If one cue still fails validation after splitting and the `shorten` request, it keeps its source text, is recorded in `translations/untranslated.<source>-<target>.json` and in `.qa.json`, and the job completes. The fallback is not cached and a parent batch containing it is not cached, so a rerun retries it. Connection and transient errors still fail the job.
 - Cache keys depend on the prompt version, endpoint, model, thinking/JSON-mode settings, source and target languages, and the full cue payload (text, timing, neighbors, context).
 - Configuration is loaded from `--config`, else `$XDG_CONFIG_HOME/subtitle-cli/config.toml` (`~/.config` by default), with `SUBTITLE_LLM_*` environment variables overriding individual keys. Non-transient HTTP errors name the request URL, model, and config origin (file path plus any overridden keys) without echoing credentials.
 
@@ -94,8 +96,9 @@ Typical tuning:
 
 ### Per-job state
 
-- `<output>/<name>/status.json`: `running`, `complete`, `failed`, or `interrupted`, with start/finish timestamps, elapsed seconds, cue count for completed jobs, input, output, and error message.
-- `<output>/batch-status.json`: live batch counts (`complete`, `failed`, `running`, `pending`, `interrupted`), failure list, and each job's state with timing and cue fields. It is rewritten atomically after the plan is created and after every job state transition, so a killed process still leaves an accurate snapshot. See [Operating long batches](operations.md) for a field reference and field lessons.
+- `<output>/<name>/status.json`: `running`, `complete`, `failed`, or `interrupted`, with start/finish timestamps, elapsed seconds, cue count for completed jobs, input, output, error message, and while running the current `stage`/`value`/`total`/`unit`.
+- `<output>/batch-status.json`: live batch counts (`complete`, `failed`, `running`, `pending`, `interrupted`), failure list, and each job's state with timing, cue and stage/progress fields.
+- `<output>/batch-report.md`: Markdown review table for folder runs (state, duration, cues, fast/brief counts per track, untranslated cues, errors). It is rewritten atomically after the plan is created and after every job state transition, so a killed process still leaves an accurate snapshot. See [Operating long batches](operations.md) for a field reference and field lessons.
 - `<name>.source.json` (from `make`): source identity and options used for the completion check.
 - `.state/lock`: per-output `flock`; a second writer fails with `Another run is writing`.
 
@@ -113,7 +116,7 @@ A failed job does not stop the rest of the folder. The scheduler records the err
 ## Testing and verification
 
 - Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (61 tests).
-- `make` tests use a mocked heavy lane to verify failure isolation, live `batch-status.json` updates with timing/cue fields, resume-skip behavior, and audio prefetch readiness; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag; `translate` tests verify configuration origin reporting and HTTP error diagnostics.
+- `make` tests use a mocked heavy lane to verify failure isolation, live `batch-status.json` updates with timing/cue/stage fields, resume-skip behavior, audio prefetch readiness, and the Markdown report; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag; `translate` tests verify configuration origin reporting, HTTP error diagnostics, untranslated fallback, and full-gap cue extension. 66 tests total.
 - Browser JavaScript syntax check: `node --check src/subtitle_cli/studio/app.js`.
 - Real ASR smoke test after environment changes: `uv sync --locked --extra mlx` and run a short `--duration 5 --offline --original-only` job on sample media.
 

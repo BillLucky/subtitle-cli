@@ -78,7 +78,7 @@ output/interview/
   .state/               # audio prefetch, ASR chunks, translation cache; keep for resumption
 ```
 
-`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. A folder run additionally writes `<output>/batch-status.json`, refreshed atomically after every job transition, with per-job state, timestamps, duration, cue count and failure details.
+`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. A folder run additionally writes `<output>/batch-status.json`, refreshed atomically after every job transition, with per-job state, timestamps, duration, cue count, current stage/progress, and failure details, plus `<output>/batch-report.md` with a review table (reading-speed and short-cue counts per track, untranslated cues, errors).
 
 ## Common workflows
 
@@ -107,7 +107,7 @@ Scheduling is resource-aware:
 - **Parallel audio prefetch (CPU/disk):** bounded FFmpeg workers extract 16 kHz mono audio for upcoming media jobs ahead of time. The default is `max(2, min(4, CPU cores // 4))` low-priority workers; set `--extract-workers N` to change it (`0` disables prefetch). Prefetched WAVs live under `.state/audio/` and are deleted after their transcript completes (kept after a stop so a rerun does not re-extract).
 - **Serial heavy lane (GPU):** speech recognition and translation still run one file at a time, because MLX recognition and a local LLM server share the same GPU/Metal memory. Translation batches inside a job already run with `[llm] workers`.
 - **Failures do not block the batch:** if one file fails, its error goes to `<name>/status.json`, remaining files continue, and the run finishes with a summary in `<output>/batch-status.json` and exit code `1`.
-- **Live, resumable status:** `<output>/batch-status.json` is rewritten after every job transition (start, complete, fail, interrupt), so progress and the `running` / `pending` counts stay accurate even if the process is killed. Each completion also logs `[i/N] Complete: <file> (547 cues, 16m48s)`. Rerun the same command to skip completed pairs and retry failed or interrupted jobs from cache. See [operating long batches](docs/operations.md) for monitoring snippets and tuning guidance from a real 28-video run.
+- **Live, resumable status:** log lines start with `[HH:MM:SS]`; `<output>/batch-status.json` is rewritten after every job transition (start, complete, fail, interrupt) and while a job runs it shows the current `stage` plus `value`/`total` progress. Each completion logs `[i/N] Complete: <file> (547 cues, 16m48s)`. A `SIGTERM` stop is recorded as `interrupted`. Rerun the same command to skip completed pairs and retry failed or interrupted jobs from cache. A single cue that keeps failing translation keeps its source text and is listed under `untranslated` instead of killing the job. See [operating long batches](docs/operations.md) for monitoring snippets and tuning guidance from a real 28-video run.
 
 A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
 
@@ -145,7 +145,7 @@ caffeinate -i nice -n 10 python3 scripts/batch_subtitles.py manifest.json \
 
 - `--offline` only requires cached ASR models; translation still calls the configured endpoint.
 - To resume, rerun the same manifest with the same output directory. A video whose English and Chinese tracks exist and pass `check` is skipped.
-- `check` verifies structure and matching timelines only. Read each `.qa.json` and review `fast`, `brief`, and `layout` warnings before treating output as a finished delivery.
+- `check` verifies structure and matching timelines only. Read each `.qa.json` and `batch-report.md`, and review `fast`, `brief`, `layout`, and `untranslated` entries before treating output as a finished delivery. Short cues already borrow following silence up to a comfortable reading time during segmentation.
 
 ## Review and deliver in Studio
 

@@ -7,6 +7,7 @@ import math
 import subprocess
 import sys
 from contextlib import contextmanager
+from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .translate import load_config, translate
 
 
 def progress(message: str) -> None:
-    print(message, file=sys.stderr, flush=True)
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
 
 
 @contextmanager
@@ -72,6 +73,7 @@ def replacement(value: str) -> tuple[str, str]:
 
 
 def export_tracks(args) -> None:
+    emit = getattr(args, "emit", None) or progress
     media = args.input.expanduser().resolve(strict=True)
     name = args.name or media.stem
     if args.command == "translate" and args.name is None:
@@ -107,11 +109,11 @@ def export_tracks(args) -> None:
             original = remove_context_echo(original, args.context)
             context_echo_words_removed = original.get("context_echo_words_removed", 0)
             if context_echo_words_removed:
-                progress(
+                emit(
                     f"ASR: removed {context_echo_words_removed} untimed prompt words"
                 )
             source, duration = original["language"], original["duration_ms"]
-            progress(f"Segmenting {LANGUAGES[source]} transcript")
+            emit(f"Segmenting {LANGUAGES[source]} transcript")
             cues = segment(original, args.replace)
         validate(cues, duration)
 
@@ -155,6 +157,13 @@ def export_tracks(args) -> None:
                 files[dest] = render(track, fmt)
 
         report = {language: quality(track) for language, track in tracks.items()}
+        untranslated = []
+        for path in sorted(state.glob("translations/untranslated.*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            untranslated.extend(data.get("cues", []))
         for dest, text in files.items():
             atomic_write(dest, text)
         write_json(
@@ -166,13 +175,14 @@ def export_tracks(args) -> None:
                 "tracks": report,
                 "source_replacements": getattr(args, "replace", []),
                 "context_echo_words_removed": context_echo_words_removed,
+                "untranslated": untranslated,
             },
         )
         for path in paths:
             print(path)
-        progress(f"{len(cues)} aligned cues per track")
+        emit(f"{len(cues)} aligned cues per track")
         for language, flags in report.items():
-            progress(
+            emit(
                 f"{language}: "
                 + ", ".join(f"{len(ids)} {label}" for label, ids in flags.items())
             )

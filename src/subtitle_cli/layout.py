@@ -491,7 +491,7 @@ def segment(
         words = repair_word_timing(text, words, part_end, transcript["language"])
         words = split_long_words(text, words)
         cues.extend(cut_cues(text, words, transcript["language"], replacements or []))
-    # Fill short reading windows using only available space after the spoken cue.
+    # Fill short reading windows using all silence or slack before the next cue.
     expanded = []
     for index, cue in enumerate(cues):
         next_start = (
@@ -500,7 +500,7 @@ def segment(
             else transcript["duration_ms"]
         )
         width = display_width(cue.text.replace("\n", ""))
-        reading_time = min(MAX_DURATION, max(850, round(width * 1000 / 24)))
-        desired = max(cue.end, min(cue.start + reading_time, cue.end + 450))
-        expanded.append(Cue(cue.start, min(desired, next_start), cue.text))
+        reading_time = min(MAX_DURATION - 850, max(850, round(width * 1000 / 24)))
+        desired = min(cue.start + reading_time, cue.start + MAX_DURATION)
+        expanded.append(Cue(cue.start, max(cue.end, min(desired, next_start)), cue.text))
     return expanded

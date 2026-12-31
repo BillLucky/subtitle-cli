@@ -294,6 +294,51 @@ class SubtitleTests(unittest.TestCase):
             request.assert_called_once()
 
 
+    def test_short_cue_uses_following_silence_for_reading_time(self):
+        text = "Good morning everyone. Next."
+        names = ["Good", "morning", "everyone", "Next"]
+        rows = [
+            {"text": "Good", "start": 0, "end": 0.1},
+            {"text": "morning", "start": 0.1, "end": 0.2},
+            {"text": "everyone", "start": 0.2, "end": 0.3},
+            {"text": "Next", "start": 9.0, "end": 9.4},
+        ]
+        cues = segment(
+            {
+                "language": "en",
+                "duration_ms": 10_000,
+                "parts": [{"start": 0, "end": 10, "text": text, "words": rows}],
+            }
+        )
+        self.assertEqual(len(cues), 2)
+        self.assertGreaterEqual(cues[0].end, 900)
+        self.assertLessEqual(cues[0].end, cues[1].start)
+        validate(cues, 10_000)
+
+    def test_untranslatable_single_cue_falls_back_to_source(self):
+        cues = [Cue(0, 1000, "Alpha.")]
+        settings = {"base_url": "http://localhost/v1", "model": "example"}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("subtitle_cli.translate.request", return_value="{}") as request,
+        ):
+            first = translate(
+                cues, "en", "zh", settings, Path(directory), progress=lambda _: None
+            )
+            calls = request.call_count
+            report = json.loads(
+                (Path(directory) / "untranslated.en-zh.json").read_text()
+            )
+            self.assertEqual(first, [Cue(0, 1000, "Alpha.")])
+            self.assertEqual(report["cues"][0]["id"], 1)
+            self.assertEqual(report["cues"][0]["text"], "Alpha.")
+            self.assertEqual(calls, 3)
+            translate(
+                cues, "en", "zh", settings, Path(directory), progress=lambda _: None
+            )
+            self.assertEqual(request.call_count, calls + 3)
+
+
 class TranslateConfigDiagnosticsTests(unittest.TestCase):
     def test_load_config_reports_origin_and_env_overrides(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -53,9 +53,12 @@ cat "/path/to/output/<job name>/status.json"
   job started, job completed or failed, job interrupted, and at the end of the run.
   A killed process leaves an accurate snapshot of what finished.
 - Each job entry carries `state`, `started`, `finished`, `seconds` and `cues` when known,
-  plus `error` for failed or interrupted jobs. `status.json` inside the job folder holds
-  the same fields for that job alone.
-- The log gains one line per finished job: `[i/N] Complete: <file> (547 cues, 16m48s)`.
+  plus `stage`/`value`/`total`/`unit` while running, and `error` for failed or interrupted
+  jobs. `status.json` inside the job folder holds the same fields for that job alone.
+- `<output>/batch-report.md` is written at the end (and on interrupt): one row per job
+  with duration, cue count, `fast`/`brief` counts per track, untranslated cues, and errors.
+- Every log line starts with local `[HH:MM:SS]` time, and each finished job adds
+  `[i/N] Complete: <file> (547 cues, 16m48s)`.
   Use the last few durations to estimate the rest; translation time scales with cue
   count, so a long video with sparse speech finishes much faster than its runtime.
 
