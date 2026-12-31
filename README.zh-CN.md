@@ -78,7 +78,7 @@ output/interview/
   .state/               # 音频预取、ASR 分块与翻译缓存，续跑时请保留
 ```
 
-`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。文件夹运行还会在输出根目录写入 `batch-status.json`，记录全部任务状态与失败原因。
+`subtitle`/`make` 还会写入 `<name>.source.json` 记录处理参数，用于跳过已完成结果；需要强制重做时加 `--force`。需要 WebVTT 或纯文本时加 `--format srt,vtt,txt`，需要更多目标语言时重复 `--also ja`。文件夹运行还会在输出根目录写入 `batch-status.json`，每次任务状态变化都会原子刷新，记录每个任务的状态、起止时间、耗时、字幕条数与失败原因。
 
 ## 常用场景
 
@@ -107,6 +107,7 @@ output/interview/
 - **并行音频预取（CPU/磁盘）：** 有界 FFmpeg 工作池提前为后续媒体任务提取 16 kHz 单声道音频。默认使用 `max(2, min(4, CPU 核数 // 4))` 个低优先级 worker；可用 `--extract-workers N` 调整（`0` 关闭预取）。预取 WAV 存放在 `.state/audio/`，转写完成后删除（中断时保留，重跑无需重新提取）。
 - **串行的重任务通道（GPU）：** 语音识别和翻译仍逐文件执行，因为 MLX 识别与本地 LLM 服务共享同一块 GPU/Metal 内存。任务内部的翻译批次已由 `[llm] workers` 并行。
 - **单个失败不阻塞批次：** 某文件失败时，错误写入 `<name>/status.json`，其余文件继续处理，结束时在 `<output>/batch-status.json` 生成总结并以状态码 `1` 退出。
+- **实时状态与续跑：** `batch-status.json` 在每次任务状态变化（开始、完成、失败、中断）后原子重写，即使进程被杀，进度和 `running`/`pending` 计数依然准确；日志还会为每个完成任务打印 `[i/N] Complete: <文件> (547 条, 16m48s)`。用同一命令重跑会跳过已完成配对，并从缓存重试失败或中断的任务。监控命令与真实 28 个视频批次的调参经验见 [长时间批处理运维](docs/operations.zh-CN.md)。
 
 源文件路径、大小、修改时间、选项与两轨时间码都一致时，已完成的配对会被跳过；更换模型或配置后需要重做时加 `--force`。输出默认放在输入旁边的 `<input>.subtitles`，也可以用 `-o` 指定输入目录之外的位置。
 
@@ -204,7 +205,7 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
 | `Cannot lay out speech near Ns` | 升级到最新版本；旧版本遇到混合文字或超长 ASR token 会失败。用同一输出目录重跑可复用已缓存的转写稿 |
 | 文件夹中部分任务失败 | 查看 `<输出目录>/batch-status.json` 与失败任务的 `status.json`，修复原因后重跑同一命令；已完成任务会跳过，失败任务从缓存续跑 |
 | `Local ASR could not initialize` / 无 Metal 设备 | 在可访问 GPU 的正常 Apple Silicon 桌面会话中运行；重新下载权重无法解决 |
-| 翻译 HTTP 或连接错误 | 检查端点、模型、密钥和网络，再用同一输出目录重跑 |
+| 翻译 HTTP 或连接错误 | 错误行会给出请求地址、模型与配置来源；据此检查端点、密钥和网络，再用同一输出目录重跑 |
 | 端点拒绝 JSON 模式 | 设置 `json_mode = false`；端点不支持时不要启用 `qwen_thinking` |
 | 翻译回复无法解析 | 可修复的情况会自动处理；失败批次拆分后的结果会缓存，重跑同一命令即可 |
 | `--offline` 报缺少缓存模型 | 联网运行一次以缓存模型，或用 `--asr-model`、`--aligner` 指向本地目录 |
@@ -220,6 +221,7 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
 
 - [中文 CLI 手册](docs/cli.zh-CN.md) · [English CLI handbook](docs/cli.md) —— 全部参数、工作流、输出文件、退出码与故障处理
 - [架构与技术说明](docs/architecture.zh-CN.md) · [Architecture and technical notes](docs/architecture.md) —— 模块划分、调度与资源模型、缓存键与续跑设计
+- [长时间批处理运维](docs/operations.zh-CN.md) · [Operating long batches](docs/operations.md) —— 实时状态文件、并发调参，以及 28 个视频实战批次的经验教训
 - [可运行样例](examples/README.md) —— 时间码一致的小字幕文件与不含凭据的配置模板
 - [本地 Agent 技能](docs/skills.md) —— 为 Codex 类 Agent 安装随仓库维护的 `subtitle-studio` 技能
 - [更新日志](CHANGELOG.md) —— 版本历史与行为变化

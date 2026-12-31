@@ -117,6 +117,12 @@ class MakeTests(unittest.TestCase):
                 )
                 self.assertEqual(failed["state"], "failed")
                 self.assertEqual(failed["error"], "LLM HTTP 403")
+                self.assertIn("finished", failed)
+                self.assertIn("seconds", failed)
+                self.assertEqual(
+                    [job["state"] for job in summary["jobs"]],
+                    ["complete", "failed", "complete"],
+                )
 
                 called.clear()
                 with patch("subtitle_cli.cli.export_tracks", side_effect=export):
@@ -129,6 +135,86 @@ class MakeTests(unittest.TestCase):
                     json.loads((output / "b" / "status.json").read_text())["state"],
                     "complete",
                 )
+
+    def test_batch_status_is_live_and_records_job_timing_and_cues(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            for name in ("a", "b"):
+                (folder / f"{name}.en.srt").write_text(
+                    render([Cue(500, 1800, "Hello.")], "srt")
+                )
+            output = Path(temporary) / "delivery"
+            args = SimpleNamespace(
+                input=folder,
+                output=output,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+            )
+            during = {}
+
+            def export(job):
+                during[job.name] = json.loads(
+                    (output / "batch-status.json").read_text()
+                )
+                job.output.mkdir(parents=True, exist_ok=True)
+                for language in ("en", "zh"):
+                    (job.output / f"{job.name}.{language}.srt").write_text(
+                        render([Cue(500, 1800, "Hello.")], "srt")
+                    )
+
+            with patch("subtitle_cli.cli.export_tracks", side_effect=export):
+                process(args)
+
+            first = during["a"]
+            self.assertEqual(
+                (first["complete"], first["running"], first["pending"]),
+                (0, 1, 1),
+            )
+            self.assertEqual(
+                [job["state"] for job in first["jobs"]],
+                ["running", "pending"],
+            )
+            self.assertIn("started", first["jobs"][0])
+            second = during["b"]
+            self.assertEqual(
+                (second["complete"], second["running"], second["pending"]),
+                (1, 1, 0),
+            )
+            done = second["jobs"][0]
+            self.assertEqual(done["state"], "complete")
+            self.assertEqual(done["cues"], 1)
+            self.assertIn("started", done)
+            self.assertIn("finished", done)
+            self.assertIn("seconds", done)
+
+            summary = json.loads((output / "batch-status.json").read_text())
+            self.assertEqual(
+                (summary["complete"], summary["running"], summary["pending"]),
+                (2, 0, 0),
+            )
+            status = json.loads((output / "a" / "status.json").read_text())
+            self.assertEqual(status["state"], "complete")
+            self.assertEqual(status["cues"], 1)
+            self.assertIn("finished", status)
+            self.assertGreaterEqual(status["seconds"], 0)
+
+    def test_duration_formatter(self):
+        from subtitle_cli.make import _duration
+
+        self.assertEqual(_duration(-1), "0s")
+        self.assertEqual(_duration(9), "9s")
+        self.assertEqual(_duration(125), "2m05s")
+        self.assertEqual(_duration(3_900), "1h05m")
 
     def test_folder_prefetches_audio_before_heavy_job(self):
         with tempfile.TemporaryDirectory() as temporary:

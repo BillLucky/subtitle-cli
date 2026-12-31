@@ -78,7 +78,7 @@ output/interview/
   .state/               # audio prefetch, ASR chunks, translation cache; keep for resumption
 ```
 
-`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. A folder run additionally writes `<output>/batch-status.json` with all job states and failure details.
+`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. A folder run additionally writes `<output>/batch-status.json`, refreshed atomically after every job transition, with per-job state, timestamps, duration, cue count and failure details.
 
 ## Common workflows
 
@@ -107,6 +107,7 @@ Scheduling is resource-aware:
 - **Parallel audio prefetch (CPU/disk):** bounded FFmpeg workers extract 16 kHz mono audio for upcoming media jobs ahead of time. The default is `max(2, min(4, CPU cores // 4))` low-priority workers; set `--extract-workers N` to change it (`0` disables prefetch). Prefetched WAVs live under `.state/audio/` and are deleted after their transcript completes (kept after a stop so a rerun does not re-extract).
 - **Serial heavy lane (GPU):** speech recognition and translation still run one file at a time, because MLX recognition and a local LLM server share the same GPU/Metal memory. Translation batches inside a job already run with `[llm] workers`.
 - **Failures do not block the batch:** if one file fails, its error goes to `<name>/status.json`, remaining files continue, and the run finishes with a summary in `<output>/batch-status.json` and exit code `1`.
+- **Live, resumable status:** `<output>/batch-status.json` is rewritten after every job transition (start, complete, fail, interrupt), so progress and the `running` / `pending` counts stay accurate even if the process is killed. Each completion also logs `[i/N] Complete: <file> (547 cues, 16m48s)`. Rerun the same command to skip completed pairs and retry failed or interrupted jobs from cache. See [operating long batches](docs/operations.md) for monitoring snippets and tuning guidance from a real 28-video run.
 
 A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
 
@@ -203,7 +204,7 @@ Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KE
 | `Cannot lay out speech near Ns` | Update to the latest release; older builds failed on mixed-script or overlong ASR tokens. Rerun into the same output directory to reuse the cached transcript |
 | Some folder jobs failed | Read `<output>/batch-status.json` and the failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cache |
 | `Local ASR could not initialize` / no Metal device | Run in a normal Apple Silicon desktop session with GPU access; downloading weights again will not help |
-| Translation HTTP or connection error | Check endpoint, model, key, and network, then rerun into the same output directory |
+| Translation HTTP or connection error | The error line names the request URL, model and config origin; check endpoint, key and network, then rerun into the same output directory |
 | Endpoint rejects JSON mode | Set `json_mode = false`; omit `qwen_thinking` unless the endpoint supports it |
 | Translation reply unparsable | Repaired automatically when possible; failing batches split and cache their results, so rerun the same command |
 | Cached-model error with `--offline` | Allow one online run to download models, or point `--asr-model` and `--aligner` at local directories |
@@ -219,6 +220,7 @@ Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KE
 
 - [CLI handbook](docs/cli.md) · [中文 CLI 手册](docs/cli.zh-CN.md) — every option, workflow, output file, exit code, and troubleshooting detail
 - [Architecture and technical notes](docs/architecture.md) · [架构与技术说明](docs/architecture.zh-CN.md) — module map, scheduling/resource model, cache keys, and resumption design
+- [Operating long batches](docs/operations.md) · [长时间批处理运维](docs/operations.zh-CN.md) — live status files, concurrency tuning, and lessons from a 28-video field run
 - [Runnable examples](examples/README.md) — sample aligned subtitles and a credential-free config template
 - [Local agent skill](docs/skills.md) — install the maintained `subtitle-studio` skill for Codex-style agents
 - [CHANGELOG](CHANGELOG.md) — release history and behavior changes

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 — 2026-12-31
+
+- `batch-status.json` is now rewritten atomically after the plan and after every job transition (running, complete, failed, interrupted), so progress stays accurate while a batch runs and after a kill. It adds a `running` count and per-job `started`, `finished`, `seconds`, `cues`, and `error` fields; `<job>/status.json` carries the same timing and cue fields.
+- The plan logs `Output: <root>`, and each finished job logs a completion line such as `[i/N] Complete: <file> (547 cues, 16m48s)` so per-job duration and the remaining estimate are visible from the log alone.
+- Non-transient LLM errors now name the request URL, model, and configuration origin (config path plus any `SUBTITLE_LLM_*` overrides) without echoing credentials, making 403/404 failures point at the effective endpoint.
+- Added bilingual operations notes (`docs/operations.md`, `docs/operations.zh-CN.md`) with monitoring snippets, concurrency tuning advice, a pre-flight checklist, and lessons from the 28-video field run: ambiguous gateway 403 diagnosis, ASR language-tag deferral, live batch status, an external supervisor for crashes, and measured throughput.
+- Added tests for live batch status with timing/cue fields, duration formatting, config origin tracking, and LLM HTTP error diagnostics (61 tests total).
+
 ## 0.5.1 — 2026-12-31
 
 - Fixed ASR aborting a whole media job when a chunk reply contained speech text but no language tag (`Unsupported detected language: .`). Qwen3-ASR sometimes omits `<|lang:…|>` on the opening chunk; such chunks are now deferred until a later chunk reveals the language, then retried with that language forced so they get word timestamps and are cached as usual.

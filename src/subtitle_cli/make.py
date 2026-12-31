@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,24 @@ MAX_EXTRACT_WORKERS = 8
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _duration(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h{minutes:02d}m"
+    if minutes:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _cue_count(job: dict) -> int | None:
+    try:
+        return len(read_cues(job["directory"] / f"{job['name']}.en.srt"))
+    except (OSError, SubtitleError, ValueError):
+        return None
 
 
 def default_extract_workers() -> int:
@@ -281,8 +300,62 @@ def process(args) -> None:
         f"{len(pending_jobs)} to process"
         + (f" ({len(retried)} resumed from a previous failure or stop)" if retried else "")
     )
+    progress(f"Output: {root}")
     if retried:
         progress("Resuming: " + ", ".join(retried))
+
+    records: dict[int, dict] = {}
+    for job in jobs:
+        if job["done"]:
+            record = {"state": "complete"}
+            kept = previous.get(job["index"], {})
+            for key in ("started", "finished", "seconds", "cues"):
+                if key in kept:
+                    record[key] = kept[key]
+            records[job["index"]] = record
+
+    failures: list[dict] = []
+
+    def summarize() -> dict:
+        states = []
+        entries = []
+        for job in jobs:
+            record = records.get(job["index"], {})
+            state = record.get("state", "pending")
+            states.append(state)
+            entry = {
+                "index": job["index"],
+                "name": job["name"],
+                "input": str(job["source"]),
+                "output": str(job["directory"]),
+                "state": state,
+            }
+            for key in ("started", "finished", "seconds", "cues", "error"):
+                if key in record:
+                    entry[key] = record[key]
+            entries.append(entry)
+        return {
+            "updated": _now(),
+            "total": len(jobs),
+            "complete": states.count("complete"),
+            "failed": states.count("failed"),
+            "running": states.count("running"),
+            "pending": states.count("pending"),
+            "interrupted": "interrupted" in states,
+            "failures": failures,
+            "jobs": entries,
+        }
+
+    def save_summary() -> dict:
+        summary = summarize()
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            write_json(root / "batch-status.json", summary)
+        except OSError:
+            pass
+        return summary
+
+    save_summary()
 
     def needs_audio(job: dict) -> bool:
         if job["subtitle"]:
@@ -313,11 +386,6 @@ def process(args) -> None:
         extract_workers, extract_workers + 1, progress=progress
     )
     prefetch_cursor = 0
-    interrupted = False
-    failures: list[dict] = []
-    states: dict[int, str] = {
-        job["index"]: "complete" for job in jobs if job["done"]
-    }
     try:
         for job in jobs:
             index = job["index"]
@@ -341,17 +409,17 @@ def process(args) -> None:
             prefetcher.wait(index)
             status_path = job["directory"] / "status.json"
             started = _now()
+            clock = time.monotonic()
             progress(f"[{index}/{len(jobs)}] Processing: {job['source']}")
-            write_json(
-                status_path,
-                {
-                    "state": "running",
-                    "started": started,
-                    "input": str(job["source"]),
-                    "output": str(job["directory"]),
-                },
-            )
-            states[index] = "running"
+            record = {
+                "state": "running",
+                "started": started,
+                "input": str(job["source"]),
+                "output": str(job["directory"]),
+            }
+            write_json(status_path, record)
+            records[index] = record
+            save_summary()
             try:
                 export_tracks(_job_namespace(job))
                 write_json(
@@ -359,34 +427,34 @@ def process(args) -> None:
                     signature(job["source"], args, job["language"]),
                 )
             except KeyboardInterrupt:
-                write_json(
-                    status_path,
-                    {
-                        "state": "interrupted",
-                        "started": started,
-                        "finished": _now(),
-                        "input": str(job["source"]),
-                        "output": str(job["directory"]),
-                        "error": "Interrupted",
-                    },
-                )
-                states[index] = "interrupted"
-                interrupted = True
+                elapsed = round(time.monotonic() - clock, 1)
+                record = {
+                    "state": "interrupted",
+                    "started": started,
+                    "finished": _now(),
+                    "seconds": elapsed,
+                    "input": str(job["source"]),
+                    "output": str(job["directory"]),
+                    "error": "Interrupted",
+                }
+                write_json(status_path, record)
+                records[index] = record
+                save_summary()
                 raise
             except Exception as error:
                 message = str(error)
-                write_json(
-                    status_path,
-                    {
-                        "state": "failed",
-                        "started": started,
-                        "finished": _now(),
-                        "input": str(job["source"]),
-                        "output": str(job["directory"]),
-                        "error": message,
-                    },
-                )
-                states[index] = "failed"
+                elapsed = round(time.monotonic() - clock, 1)
+                record = {
+                    "state": "failed",
+                    "started": started,
+                    "finished": _now(),
+                    "seconds": elapsed,
+                    "input": str(job["source"]),
+                    "output": str(job["directory"]),
+                    "error": message,
+                }
+                write_json(status_path, record)
+                records[index] = record
                 failures.append(
                     {
                         "index": index,
@@ -396,47 +464,39 @@ def process(args) -> None:
                         "error": message,
                     }
                 )
+                save_summary()
                 progress(
-                    f"[{index}/{len(jobs)}] Failed: {job['source']}: {message}"
+                    f"[{index}/{len(jobs)}] Failed: {job['source']}: {message} "
+                    f"({_duration(elapsed)})"
                 )
                 continue
-            write_json(
-                status_path,
-                {
-                    "state": "complete",
-                    "started": started,
-                    "finished": _now(),
-                    "input": str(job["source"]),
-                    "output": str(job["directory"]),
-                },
+            elapsed = round(time.monotonic() - clock, 1)
+            cues = _cue_count(job)
+            record = {
+                "state": "complete",
+                "started": started,
+                "finished": _now(),
+                "seconds": elapsed,
+                "input": str(job["source"]),
+                "output": str(job["directory"]),
+            }
+            if cues is not None:
+                record["cues"] = cues
+            write_json(status_path, record)
+            records[index] = record
+            save_summary()
+            detail = (
+                f"{cues} {'cue' if cues == 1 else 'cues'}, "
+                if cues is not None
+                else ""
             )
-            states[index] = "complete"
+            progress(
+                f"[{index}/{len(jobs)}] Complete: {job['source']} "
+                f"({detail}{_duration(elapsed)})"
+            )
     finally:
         prefetcher.close()
-        summary = {
-            "updated": _now(),
-            "total": len(jobs),
-            "complete": sum(1 for state in states.values() if state == "complete"),
-            "failed": len(failures),
-            "pending": len(jobs) - len(states),
-            "interrupted": interrupted,
-            "failures": failures,
-            "jobs": [
-                {
-                    "index": job["index"],
-                    "name": job["name"],
-                    "input": str(job["source"]),
-                    "output": str(job["directory"]),
-                    "state": states.get(job["index"], "pending"),
-                }
-                for job in jobs
-            ],
-        }
-        try:
-            root.mkdir(parents=True, exist_ok=True)
-            write_json(root / "batch-status.json", summary)
-        except OSError:
-            pass
+        summary = save_summary()
         progress(
             f"Batch summary: {summary['complete']}/{len(jobs)} complete, "
             f"{summary['failed']} failed, {summary['pending']} pending"

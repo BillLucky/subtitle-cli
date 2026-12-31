@@ -51,17 +51,25 @@ def load_config(path: Path | None) -> dict:
     if path is None:
         root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
         path = root / "subtitle-cli/config.toml"
+        origin = str(path) if path.exists() else "(none; environment only)"
         config = (
             tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         )
     else:
         config = tomllib.loads(path.expanduser().read_text(encoding="utf-8"))
-    settings = config.get("llm", {})
-    if not isinstance(settings, dict):
+        origin = str(path.expanduser())
+    table = config.get("llm", {})
+    if not isinstance(table, dict):
         raise SubtitleError("[llm] must be a table in the config file")
+    settings = dict(table)
+    overridden = []
     for option in ("base_url", "api_key", "model"):
         if value := os.getenv("SUBTITLE_LLM_" + option.upper()):
             settings[option] = value
+            overridden.append(option)
+    if overridden:
+        origin += " (environment override: " + ", ".join(overridden) + ")"
+    settings["_config"] = origin
     if not all(
         isinstance(settings.get(k), str) and settings[k] for k in ("base_url", "model")
     ):
@@ -113,13 +121,16 @@ def request(settings: dict, messages: list[dict], limit: int) -> str:
             payload = json.load(response)
     except urllib.error.HTTPError as exc:
         if exc.code in {408, 425, 429, 500, 502, 503, 504}:
-            raise TransientTranslationError(f"LLM HTTP {exc.code}") from None
-        raise SubtitleError(
-            f"LLM HTTP {exc.code}; check the configured endpoint, model and key"
-        ) from None
+            raise TransientTranslationError(f"LLM HTTP {exc.code} from {url}") from None
+        origin = settings.get("_config")
+        detail = f"LLM HTTP {exc.code} from {url} (model {settings['model']}"
+        if origin:
+            detail += f", config {origin}"
+        detail += "); check the configured endpoint, model and key"
+        raise SubtitleError(detail) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
         raise TransientTranslationError(
-            f"LLM connection failed ({type(exc).__name__})"
+            f"LLM connection failed ({type(exc).__name__}) at {url}"
         ) from None
     except ValueError:
         raise TranslationResponseError("Expected JSON from the LLM endpoint") from None

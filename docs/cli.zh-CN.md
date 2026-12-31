@@ -59,7 +59,7 @@ subtitle make video.mp4 --source en --config /path/to/config.toml
 
 单文件默认输出到旁边的 `<文件主名>.subtitles`；文件夹默认输出到旁边的 `<文件夹名>.subtitles`，保留相对路径。`-o DIR` 可以指定输出根目录。每项生成独立的 `.en.srt`、`.zh.srt`、QA 报告和 `.source.json`。同一源路径、大小、修改时间、处理参数、所需格式和中英时间码都匹配时重跑会跳过；切换翻译服务或人工复核后可用 `--force` 强制重做。缓存仍保留在输出目录。
 
-单个任务失败时，批次会把错误写入该任务的 `status.json`，继续处理剩余文件，并在总结后以状态码 `1` 退出。用同一命令重跑会跳过已完成配对，并利用已缓存的 ASR 分块与翻译批次重试失败或中断的任务。`<输出目录>/batch-status.json` 会列出每个任务的状态和失败原因。
+单个任务失败时，批次会把错误写入该任务的 `status.json`，继续处理剩余文件，并在总结后以状态码 `1` 退出。用同一命令重跑会跳过已完成配对，并利用已缓存的 ASR 分块与翻译批次重试失败或中断的任务。`<输出目录>/batch-status.json` 会列出每个任务的状态、起止时间、耗时、字幕条数与失败原因，并在每次任务状态变化后原子重写，运行中即可查看实时进度。每完成一个任务，日志还会打印 `[i/N] Complete: <文件> (547 条, 16m48s)`。监控方法与调参经验见 [长时间批处理运维](operations.zh-CN.md)。
 
 `make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner`、`--audio-track` 和 `--extract-workers`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。需要更细的控制时继续使用 `run`、`translate`。
 
@@ -417,7 +417,7 @@ output/interview/
     translations/<batch>.json
 ```
 
-文件夹运行的输出根目录还会有 `batch-status.json`，记录最新计数、每个任务状态和失败原因。`audio/<key>.wav` 是临时预取音频，在提取与 ASR 阶段复用，转写完成后删除；若中途中断则会保留，重跑时不必重新提取。
+文件夹运行的输出根目录还会有 `batch-status.json`，包含实时计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、每个任务条目（`state`、`started`、`finished`、`seconds`、`cues`，失败时带 `error`）和失败信息。任务目录内的 `status.json` 保存该任务的同类字段。`audio/<key>.wav` 是临时预取音频，在提取与 ASR 阶段复用，转写完成后删除；若中途中断则会保留，重跑时不必重新提取。
 
 缓存内部布局属于实现细节，需要续跑时请保留整个目录。已有字幕翻译只有翻译缓存，没有 ASR transcript。西班牙语来源会额外生成 `interview.es.srt` 和 `.vtt`；每种 `--also` 语言都会生成全部请求格式的文件。纯文本同样使用 `<name>.<语言>.txt`。
 
@@ -468,7 +468,7 @@ Studio 的 Ctrl+C 属于正常服务关闭。将处理命令接入脚本时，�
 | 提示 “Cannot lay out speech near Ns” | 升级到最新版本。旧版本在异常 ASR token 无法换行时会失败；当前排版会拆分超长 token 并重新分布折叠的时间戳。用同一输出目录重跑可复用已缓存的转写稿 |
 | `--offline` 下找不到模型 | 指定完整本地模型目录，或在允许下载时先运行一次 |
 | “Local ASR could not initialize” / “No Metal device” | 检查 GPU 访问权限与 MLX 运行环境；沙箱或无图形会话可能无法访问 Metal，重装权重不能解决 GPU 权限问题 |
-| 翻译 HTTP 或连接错误 | 核对地址、模型、鉴权和网络，用相同输出目录重跑 |
+| 翻译 HTTP 或连接错误 | 错误信息会给出请求地址、模型和配置来源（文件或环境变量覆盖）；据此核对地址、鉴权和网络，再用相同输出目录重跑 |
 | 服务拒绝 JSON 或 thinking 参数 | 必要时设置 `json_mode = false`；仅在支持时设置 `qwen_thinking` |
 | 翻译回复无法解析或单句过长 | 自动修正用中文引号作 JSON 字符串分隔符的回复，并将反复失败的批次拆小重试；拆分结果已缓存，用同一输出目录重跑即可复用 |
 | 短片识别成错误语言 | 显式指定正确的 `--source` |
@@ -481,4 +481,4 @@ Studio 的 Ctrl+C 属于正常服务关闭。将处理命令接入脚本时，�
 | 浏览器视频不显示 | 制作浏览器兼容的预览文件，通过 `--media` 加载 |
 | 端口被占用 | 用其他 `--port` 启动，并打开对应 `127.0.0.1` 地址 |
 
-可复用的 Agent 工作流见[仓库技能](../skills/subtitle-studio/SKILL.md)。浏览器编辑和交付流程见[英文 README](../README.md) 与[中文 README](../README.zh-CN.md)。
+可复用的 Agent 工作流见[仓库技能](../skills/subtitle-studio/SKILL.md)，长时间运行的监控与调参见[长时间批处理运维](operations.zh-CN.md)。浏览器编辑和交付流程见[英文 README](../README.md) 与[中文 README](../README.zh-CN.md)。

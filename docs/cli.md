@@ -59,7 +59,7 @@ Folder inputs are scanned recursively and planned as one batch. A bounded prefet
 
 For a single file, output defaults to a sibling `<input-stem>.subtitles` directory. For a folder, output defaults to a sibling `<folder-name>.subtitles` directory, preserving relative subfolders. Use `-o DIR` to choose an output root. Each output includes independent `.en.srt` and `.zh.srt`, a QA report, and a `.source.json` stamp. Rerunning with the same input and output skips a pair only when its source path, size, modification time, processing options, requested formats, and matching timecodes still agree. Use `--force` to regenerate it after changing the translation service or reviewing a result. Cache state remains in each output directory.
 
-If a job fails, the batch records the error in `<job>/status.json`, continues with the remaining files, and exits with status `1` after the summary. Rerunning the same command skips completed pairs and retries failed or interrupted ones from their cached ASR chunks and translation batches. `<output>/batch-status.json` lists every job state and the failure messages.
+If a job fails, the batch records the error in `<job>/status.json`, continues with the remaining files, and exits with status `1` after the summary. Rerunning the same command skips completed pairs and retries failed or interrupted ones from their cached ASR chunks and translation batches. `<output>/batch-status.json` lists every job state, timestamps, duration, cue count, and failure messages; it is rewritten atomically after every job transition so progress stays visible while the batch runs. Each finished job also logs `[i/N] Complete: <file> (547 cues, 16m48s)`. See [Operating long batches](operations.md) for monitoring snippets and tuning guidance.
 
 `make` supports `--source`, `--config`, `--context`, `--offline`, `--also`, `--format`, `--asr-model`, `--aligner`, `--audio-track`, and `--extract-workers`; SRT must be included in `--format`. Folder output must be outside the input folder. `--offline` only restricts ASR model downloads; translation still calls the configured endpoint. The lower-level `run` and `translate` commands remain available for precise control.
 
@@ -417,7 +417,7 @@ output/interview/
     translations/<batch>.json
 ```
 
-For folder runs, the output root also contains `batch-status.json` with the latest counts, per-job states, and any failure messages. `audio/<key>.wav` is temporary prefetched audio, reused during extraction and ASR and removed after the transcript completes; it is kept after an interruption so a rerun does not extract again.
+For folder runs, the output root also contains `batch-status.json` with live counts (`complete`, `failed`, `running`, `pending`, `interrupted`), per-job entries (`state`, `started`, `finished`, `seconds`, `cues`, and `error` when failed), and failure messages. `status.json` in each job folder holds the matching per-job fields (`state`, `started`, `finished`, `seconds`, `cues`, `error`). `audio/<key>.wav` is temporary prefetched audio, reused during extraction and ASR and removed after the transcript completes; it is kept after an interruption so a rerun does not extract again.
 
 The state layout is an implementation detail; keep the whole directory for resumption. Existing-subtitle jobs use translation state without an ASR transcript. A Spanish source also creates `interview.es.srt` and `.vtt`; each `--also` language adds files in every requested format. Plain text uses the same `<name>.<language>.txt` convention.
 
@@ -468,7 +468,7 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | “Cannot lay out speech near Ns” | Update to the latest release. Older builds failed when a noisy ASR token could not wrap; current layout splits overlong tokens and respreads collapsed timings. Rerun into the same output directory to reuse the cached transcript |
 | Cached-model error with `--offline` | Provide complete local model directories or run once with model downloads permitted |
 | “Local ASR could not initialize” / “No Metal device” | Check GPU access and the MLX runtime; sandboxed or headless sessions may not expose a Metal device. Reinstalling weights will not grant GPU access |
-| Translation HTTP or connection error | Verify endpoint, model, authentication, and network; rerun into the same output directory |
+| Translation HTTP or connection error | The message names the request URL, model, and config origin (file or environment override); verify endpoint, authentication, and network, then rerun into the same output directory |
 | Endpoint rejects JSON mode or thinking options | Set `json_mode = false` if needed; omit `qwen_thinking` unless the endpoint supports it |
 | Translation reply unparsable or a cue stays too long | Smart quotes used as JSON string delimiters are repaired automatically, and repeatedly failing batches are split into smaller ones; split results are cached, so rerun into the same output directory to reuse them |
 | Wrong speech language on a short clip | Rerun with the real `--source` |
@@ -481,4 +481,4 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | Browser video is blank | Create a browser-compatible preview and load it with `--media` |
 | Port already in use | Start Studio with another `--port` and open its corresponding `127.0.0.1` URL |
 
-For reusable agent workflows, see [the repository skill](../skills/subtitle-studio/SKILL.md). The [English README](../README.md) and [Chinese README](../README.zh-CN.md) cover the visual editor and delivery workflow.
+For reusable agent workflows, see [the repository skill](../skills/subtitle-studio/SKILL.md), and for monitoring/tuning long runs see [Operating long batches](operations.md). The [English README](../README.md) and [Chinese README](../README.zh-CN.md) cover the visual editor and delivery workflow.

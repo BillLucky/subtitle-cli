@@ -63,7 +63,7 @@ The last route uses FFprobe and FFmpeg as preprocessing tools; `subtitle` has no
 
 Run `check` on the generated pair and inspect the reported warnings. An exit code of 0 confirms valid, matching timelines; it can still include layout, reading-speed, or duration warnings. Open Studio for long imported cues, translation review, and the team's delivery profile. `translate` preserves imported cue boundaries. `--offline` requires cached ASR models but does not disable translation requests; fully local source-only transcription uses `--offline --original-only`.
 
-For runnable terminal commands, translation configuration, output names, scheduling behavior, and failure recovery, use the [CLI handbook](cli.md) and the [architecture notes](architecture.md). Folder runs prefetch upcoming audio in parallel on the CPU while keeping ASR and translation in one serial GPU lane; failed jobs are recorded in `status.json` and `batch-status.json` and retried from cache on the next run. The skill reads the same handbooks rather than maintaining another flag list. Credentials and media stay outside the tracked skill.
+For runnable terminal commands, translation configuration, output names, scheduling behavior, and failure recovery, use the [CLI handbook](cli.md), the [architecture notes](architecture.md), and the [operations notes](operations.md). Folder runs prefetch upcoming audio in parallel on the CPU while keeping ASR and translation in one serial GPU lane; failed jobs are recorded in `status.json`, `batch-status.json` is refreshed live with timing and cue counts, and failed jobs are retried from cache on the next run. The skill reads the same handbooks rather than maintaining another flag list. Credentials and media stay outside the tracked skill.
 
 ## 中文安装提示
 

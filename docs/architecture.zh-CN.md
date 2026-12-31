@@ -68,6 +68,7 @@ subtitle INPUT
 - 响应会校验 id 是否齐全、归一化空白并检查换行宽度。超长草稿会触发修正轮次，必要时调用 `shorten` 生成更短候选；仍失败的批次会递归拆半重试。
 - 拆分成功的子批次结果会回写到父批次缓存，续跑时直接复用而不是重试整组。本地模型把中文引号当 JSON 字符串分隔符时，会在解析前修复。
 - 翻译缓存键包含提示词版本、服务地址、模型、thinking/JSON 模式、源语言与目标语言，以及完整字幕载荷（文本、时间、相邻句、上下文）。
+- 配置按 `--config`、`$XDG_CONFIG_HOME/subtitle-cli/config.toml`（默认 `~/.config`）的顺序加载，`SUBTITLE_LLM_*` 环境变量会覆盖单个键。非瞬态 HTTP 错误会指出请求地址、模型与配置来源（文件路径及被覆盖的键名），但不会泄露凭据。
 
 ### Studio
 
@@ -93,12 +94,12 @@ subtitle INPUT
 
 ### 状态文件
 
-- `<输出>/<name>/status.json`：`running`、`complete`、`failed` 或 `interrupted`，附带开始/结束时间、输入、输出与错误信息。
-- `<输出>/batch-status.json`：最新批次计数、`interrupted` 标记、失败列表以及每个任务的状态。
+- `<输出>/<name>/status.json`：`running`、`complete`、`failed` 或 `interrupted`，附带开始/结束时间、耗时秒数、完成任务的字幕条数、输入、输出与错误信息。
+- `<输出>/batch-status.json`：实时批次计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、失败列表以及每个任务的状态、耗时与字幕条数。它在计划生成后以及每次任务状态变化后原子重写，因此进程被杀也能留下准确快照。字段参考与实战经验见[长时间批处理运维](operations.zh-CN.md)。
 - `<name>.source.json`（`make` 生成）：用于判断配对是否完成的源文件标记与参数。
 - `.state/lock`：每个输出目录的 `flock`；第二个写入者会收到 `Another run is writing`。
 
-单个任务失败不会中断整个文件夹。调度器记录错误、继续处理剩余文件，全部尝试结束后打印总结并以状态码 `1` 退出。重跑同一命令会跳过已完成配对，并从缓存的 ASR 分块与翻译批次重试未完成、失败或中断的任务。按 Ctrl+C 会把当前任务标为 `interrupted`，保留缓存分块、翻译批次与预取 WAV，并以 `130` 退出。
+单个任务失败不会中断整个文件夹。调度器记录错误、继续处理剩余文件，全部尝试结束后打印总结并以状态码 `1` 退出。每完成一个任务会打印字幕条数与耗时（`[i/N] Complete: … (547 cues, 16m48s)`）。重跑同一命令会跳过已完成配对，并从缓存的 ASR 分块与翻译批次重试未完成、失败或中断的任务。按 Ctrl+C 会把当前任务标为 `interrupted`，保留缓存分块、翻译批次与预取 WAV，并以 `130` 退出。
 
 ### 退出码
 
@@ -111,8 +112,8 @@ subtitle INPUT
 
 ## 测试与验证
 
-- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（57 项）。
-- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json`、重跑跳过已完成任务以及音频预取就绪；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试。
+- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（61 项）。
+- `make` 测试通过模拟重任务通道验证失败隔离、带耗时与字幕条数的 `batch-status.json` 实时更新、重跑跳过已完成任务以及音频预取就绪；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源记录与 HTTP 错误诊断。
 - 浏览器脚本语法检查：`node --check src/subtitle_cli/studio/app.js`。
 - 环境变化后的真实 ASR 冒烟测试：`uv sync --locked --extra mlx`，再对示例媒体运行 `--duration 5 --offline --original-only`。
 

@@ -68,6 +68,7 @@ subtitle INPUT
 - Results are validated against requested IDs, normalized, and wrapped. Oversize drafts trigger a correction round and, if needed, a `shorten` request; a batch that still fails is split in half recursively.
 - Successful sub-batch results are written back to the parent batch cache, so a resumed run reuses them instead of retrying the same group. Smart quotes used as JSON string delimiters are repaired before parsing.
 - Cache keys depend on the prompt version, endpoint, model, thinking/JSON-mode settings, source and target languages, and the full cue payload (text, timing, neighbors, context).
+- Configuration is loaded from `--config`, else `$XDG_CONFIG_HOME/subtitle-cli/config.toml` (`~/.config` by default), with `SUBTITLE_LLM_*` environment variables overriding individual keys. Non-transient HTTP errors name the request URL, model, and config origin (file path plus any overridden keys) without echoing credentials.
 
 ### Studio
 
@@ -93,12 +94,12 @@ Typical tuning:
 
 ### Per-job state
 
-- `<output>/<name>/status.json`: `running`, `complete`, `failed`, or `interrupted`, with start/finish timestamps, input, output, and error message.
-- `<output>/batch-status.json`: latest batch counts, `interrupted` flag, failure list, and each job's state.
+- `<output>/<name>/status.json`: `running`, `complete`, `failed`, or `interrupted`, with start/finish timestamps, elapsed seconds, cue count for completed jobs, input, output, and error message.
+- `<output>/batch-status.json`: live batch counts (`complete`, `failed`, `running`, `pending`, `interrupted`), failure list, and each job's state with timing and cue fields. It is rewritten atomically after the plan is created and after every job state transition, so a killed process still leaves an accurate snapshot. See [Operating long batches](operations.md) for a field reference and field lessons.
 - `<name>.source.json` (from `make`): source identity and options used for the completion check.
 - `.state/lock`: per-output `flock`; a second writer fails with `Another run is writing`.
 
-A failed job does not stop the rest of the folder. The scheduler records the error, continues with remaining files, prints a summary, and exits `1` after all jobs have been attempted. Rerunning the same command skips completed pairs and retries pending, failed, or interrupted jobs using their cached ASR chunks and translation batches. An interrupt (Ctrl+C) writes `interrupted` for the active job, keeps cached chunks/batches and any prefetched WAV, and exits `130`.
+A failed job does not stop the rest of the folder. The scheduler records the error, continues with remaining files, prints a summary, and exits `1` after all jobs have been attempted. Each completed job logs its cue count and elapsed time (`[i/N] Complete: … (547 cues, 16m48s)`). Rerunning the same command skips completed pairs and retries pending, failed, or interrupted jobs using their cached ASR chunks and translation batches. An interrupt (Ctrl+C) writes `interrupted` for the active job, keeps cached chunks/batches and any prefetched WAV, and exits `130`.
 
 ### Exit statuses
 
@@ -111,8 +112,8 @@ A failed job does not stop the rest of the folder. The scheduler records the err
 
 ## Testing and verification
 
-- Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (57 tests).
-- `make` tests use a mocked heavy lane to verify failure isolation, `batch-status.json`, resume-skip behavior, and audio prefetch readiness; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag.
+- Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (61 tests).
+- `make` tests use a mocked heavy lane to verify failure isolation, live `batch-status.json` updates with timing/cue fields, resume-skip behavior, and audio prefetch readiness; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag; `translate` tests verify configuration origin reporting and HTTP error diagnostics.
 - Browser JavaScript syntax check: `node --check src/subtitle_cli/studio/app.js`.
 - Real ASR smoke test after environment changes: `uv sync --locked --extra mlx` and run a short `--duration 5 --offline --original-only` job on sample media.
 

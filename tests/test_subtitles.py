@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +17,9 @@ from subtitle_cli.formats import (
 from subtitle_cli.layout import segment, wrap
 from subtitle_cli.translate import (
     TranslationResponseError,
+    load_config,
     parse_response,
+    request,
     translate,
 )
 
@@ -289,6 +292,44 @@ class SubtitleTests(unittest.TestCase):
                 )
                 self.assertEqual(result, [Cue(420, 1950, "Noch kein Gewinn.")])
             request.assert_called_once()
+
+
+class TranslateConfigDiagnosticsTests(unittest.TestCase):
+    def test_load_config_reports_origin_and_env_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.toml"
+            path.write_text(
+                '[llm]\nbase_url = "http://localhost/v1"\nmodel = "m"\napi_key = "secret"\n',
+                encoding="utf-8",
+            )
+            with patch.dict(
+                "os.environ", {"SUBTITLE_LLM_MODEL": "override"}, clear=True
+            ):
+                settings = load_config(path)
+        self.assertEqual(settings["model"], "override")
+        self.assertEqual(
+            settings["_config"], f"{path} (environment override: model)"
+        )
+        self.assertNotIn("secret", settings["_config"])
+
+    def test_http_error_names_endpoint_model_and_config(self):
+        settings = {
+            "base_url": "http://localhost:8001/v1",
+            "model": "local-model",
+            "_config": "/tmp/config.toml",
+        }
+        error = urllib.error.HTTPError(
+            "http://localhost:8001/v1/chat/completions", 403, "Forbidden", {}, None
+        )
+        with patch("subtitle_cli.translate.urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(SubtitleError) as result:
+                request(settings, [], 10)
+        message = str(result.exception)
+        self.assertIn(
+            "LLM HTTP 403 from http://localhost:8001/v1/chat/completions", message
+        )
+        self.assertIn("model local-model", message)
+        self.assertIn("config /tmp/config.toml", message)
 
 
 if __name__ == "__main__":
