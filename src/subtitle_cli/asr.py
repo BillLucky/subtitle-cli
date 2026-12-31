@@ -20,6 +20,14 @@ CACHE_VERSION = 1
 AUDIO_CACHE_VERSION = 1
 
 
+def language_code(name: str | None) -> str | None:
+    """Map a detected language name or code to a supported language code."""
+    value = (name or "").strip().lower()
+    if value in LANGUAGES:
+        return value
+    return LANGUAGE_CODES.get(value)
+
+
 def resolve_model(model: str, offline: bool) -> str:
     from huggingface_hub import try_to_load_from_cache
 
@@ -289,6 +297,18 @@ def capture(
     )
     parts = []
     language = source
+    deferred: list[tuple[int, int, int, float]] = []
+
+    def recognize(samples, forced: str | None):
+        return transcribe(
+            samples.astype(np.float32) / 32768,
+            model=model,
+            forced_aligner=aligner,
+            language=LANGUAGES.get(forced) if forced else None,
+            context=context,
+            return_timestamps=True,
+        )
+
     with wave.open(str(wav), "rb") as audio:
         duration_ms = round(audio.getnframes() * 1000 / SAMPLE_RATE)
         for index, (start, end) in enumerate(audio_chunks(audio), start=1):
@@ -298,6 +318,8 @@ def capture(
             if saved.exists():
                 progress(label + " (cached)")
                 part = json.loads(saved.read_text(encoding="utf-8"))
+                if part["text"].strip() and not part.get("language"):
+                    deferred.append((len(parts), start, end, lo))
             else:
                 progress(label)
                 audio.setpos(start)
@@ -310,44 +332,84 @@ def capture(
                     "language": language,
                 }
                 if np.max(np.abs(samples.astype(np.int32))) > 16:
-                    result = transcribe(
-                        samples.astype(np.float32) / 32768,
-                        model=model,
-                        forced_aligner=aligner,
-                        language=LANGUAGES.get(language),
-                        context=context,
-                        return_timestamps=True,
-                    )
-                    detected = language or LANGUAGE_CODES.get(
-                        result.language.lower()
-                    )
+                    result = recognize(samples, language)
                     if result.truncated:
                         raise SubtitleError(
                             f"ASR output was truncated at {lo:.1f}s"
                         )
+                    detected = language or language_code(result.language)
                     if result.text.strip() and detected is None:
-                        raise SubtitleError(
-                            f"Unsupported detected language: {result.language}. Use --source to override."
+                        # Some model replies omit the language tag; hold the chunk
+                        # until a later chunk reveals the language, then retry it
+                        # with that language forced so it also gets word timestamps.
+                        progress(
+                            f"ASR {index}: language undetected, deferring until a later chunk"
                         )
-                    if result.text.strip() and not result.segments:
-                        raise SubtitleError(
-                            f"No word timestamps for speech at {lo:.1f}s"
+                        deferred.append((len(parts), start, end, lo))
+                    else:
+                        if result.text.strip() and not result.segments:
+                            result = recognize(samples, detected)
+                            if result.truncated:
+                                raise SubtitleError(
+                                    f"ASR output was truncated at {lo:.1f}s"
+                                )
+                        if result.text.strip() and not result.segments:
+                            raise SubtitleError(
+                                f"No word timestamps for speech at {lo:.1f}s"
+                            )
+                        part.update(
+                            text=result.text,
+                            words=result.segments or [],
+                            language=detected,
                         )
-                    part.update(
-                        text=result.text,
-                        words=result.segments or [],
-                        language=detected,
-                    )
-                write_json(saved, part)
-            if part["text"].strip():
+                        write_json(saved, part)
+            if part["text"].strip() and part.get("language"):
                 language = part["language"]
             parts.append(part)
+
+        if deferred:
+            if language is None:
+                raise SubtitleError(
+                    "Could not detect the spoken language from the audio. "
+                    "Use --source CODE to set it explicitly."
+                )
+            for position, start, end, lo in deferred:
+                progress(
+                    f"ASR: retrying undetected chunk at {lo:.1f}s as {LANGUAGES[language]}"
+                )
+                audio.setpos(start)
+                samples = np.frombuffer(audio.readframes(end - start), dtype="<i2")
+                if np.max(np.abs(samples.astype(np.int32))) <= 16:
+                    parts[position]["language"] = language
+                    write_json(cache / f"{position + 1:04d}.json", parts[position])
+                    continue
+                result = recognize(samples, language)
+                if result.truncated:
+                    raise SubtitleError(f"ASR output was truncated at {lo:.1f}s")
+                if result.text.strip() and not result.segments:
+                    raise SubtitleError(
+                        f"No word timestamps for speech at {lo:.1f}s"
+                    )
+                part = {
+                    "start": lo,
+                    "end": end / SAMPLE_RATE,
+                    "text": result.text,
+                    "words": result.segments or [],
+                    "language": language,
+                }
+                parts[position] = part
+                write_json(cache / f"{position + 1:04d}.json", part)
 
     end_stat = media.stat()
     if (stat.st_size, stat.st_mtime_ns) != (end_stat.st_size, end_stat.st_mtime_ns):
         raise SubtitleError("The input media changed during transcription")
     if not any(part["words"] for part in parts):
         raise SubtitleError("No speech with word timestamps was found")
+    if language is None:
+        raise SubtitleError(
+            "Could not detect the spoken language from the audio. "
+            "Use --source CODE to set it explicitly."
+        )
     transcript = {"language": language, "duration_ms": duration_ms, "parts": parts}
     write_json(complete, transcript)
     wav.unlink(missing_ok=True)

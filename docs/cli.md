@@ -472,6 +472,7 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | Endpoint rejects JSON mode or thinking options | Set `json_mode = false` if needed; omit `qwen_thinking` unless the endpoint supports it |
 | Translation reply unparsable or a cue stays too long | Smart quotes used as JSON string delimiters are repaired automatically, and repeatedly failing batches are split into smaller ones; split results are cached, so rerun into the same output directory to reuse them |
 | Wrong speech language on a short clip | Rerun with the real `--source` |
+| “Could not detect the spoken language” | The model returned text without a usable language tag on every chunk (common with music-only or heavily mixed audio). Rerun with an explicit `--source`; single chunks missing the tag are now retried automatically once a later chunk reveals the language |
 | Audio stream selection fails | Inspect with `ffprobe`; use a valid zero-based `--audio-track` |
 | “Another run is writing” | Let the existing job finish or use a different output directory; do not delete its lock during a run |
 | Some folder jobs failed | Inspect `<output>/batch-status.json` and each failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cached transcripts and translation batches |

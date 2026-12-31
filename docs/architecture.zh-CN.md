@@ -52,6 +52,7 @@ subtitle INPUT
 
 - `asr.py` 用 FFmpeg 提取 16 kHz 单声道 PCM（`aresample=async=1:first_pts=0`），再按约 95 秒分块，切点尽量靠近低能量位置。
 - 分块通过 MLX 在 Apple Silicon 上调用 Qwen3-ASR-1.7B 与 Qwen3-ForcedAligner-0.6B 识别并对齐；每块结果立即写入 `0001.json`、`0002.json` 等，因此中断后可从下一个未完成分块继续。
+- 若某块返回了文本但缺少可用语言标签（模型偶尔在首个分块漏掉），该块会被挂起而不是判失败：等后续分块识别出语言后，用该语言强制重跑、对齐并写入缓存。只有全部分块都得不到受支持的语言时，任务才会停止并提示显式传入 `--source`。
 - 转写签名包含媒体路径、大小与修改时间、源语言、解析后的模型与对齐器路径、上下文、音轨和时长。只有签名完全一致才复用已有 `transcript.json`。
 - 预取音频保存在 `.state/audio/<key>.wav`，按媒体身份、音轨和时长区分。重任务通道直接复用；`transcript.json` 写完后删除。若中途中断，WAV 会保留，重跑时无需再次提取。
 
@@ -110,8 +111,8 @@ subtitle INPUT
 
 ## 测试与验证
 
-- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（53+ 项）。
-- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json`、重跑跳过已完成任务以及音频预取就绪；`asr` 测试验证音频缓存复用与有界 FFmpeg 命令。
+- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（57 项）。
+- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json`、重跑跳过已完成任务以及音频预取就绪；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试。
 - 浏览器脚本语法检查：`node --check src/subtitle_cli/studio/app.js`。
 - 环境变化后的真实 ASR 冒烟测试：`uv sync --locked --extra mlx`，再对示例媒体运行 `--duration 5 --offline --original-only`。
 

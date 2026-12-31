@@ -52,6 +52,7 @@ subtitle INPUT
 
 - `asr.py` extracts 16 kHz mono PCM with FFmpeg (`aresample=async=1:first_pts=0`), then splits audio into ~95-second chunks aligned near low-energy boundaries.
 - Chunks are transcribed and word-aligned with Qwen3-ASR-1.7B and Qwen3-ForcedAligner-0.6B through MLX on Apple Silicon. Each chunk result is cached immediately as `0001.json`, `0002.json`, … so an interrupted transcription resumes at the next unfinished chunk.
+- If a reply contains text but no usable language tag (the model occasionally omits it on the opening chunk), the chunk is deferred rather than failed: once a later chunk reveals the language, the deferred chunk is retried with that language forced, aligned, and cached. Only if no chunk yields a supported language does the job stop and ask for an explicit `--source`.
 - The transcript signature includes the media path, size and modification time, source language, resolved model and aligner paths, context, audio track, and duration. Cached transcripts are reused only when the whole signature matches.
 - Prefetched audio lives at `.state/audio/<key>.wav`, keyed by media identity, audio track, and duration. It is reused by the heavy lane and removed after `transcript.json` is written; a retained WAV after an interruption avoids extracting again on the next run.
 
@@ -110,8 +111,8 @@ A failed job does not stop the rest of the folder. The scheduler records the err
 
 ## Testing and verification
 
-- Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (53+ tests).
-- `make` tests use a mocked heavy lane to verify failure isolation, `batch-status.json`, resume-skip behavior, and audio prefetch readiness; `asr` tests verify audio cache reuse and the bounded FFmpeg command.
+- Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (57 tests).
+- `make` tests use a mocked heavy lane to verify failure isolation, `batch-status.json`, resume-skip behavior, and audio prefetch readiness; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag.
 - Browser JavaScript syntax check: `node --check src/subtitle_cli/studio/app.js`.
 - Real ASR smoke test after environment changes: `uv sync --locked --extra mlx` and run a short `--duration 5 --offline --original-only` job on sample media.
 

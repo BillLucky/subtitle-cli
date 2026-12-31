@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-12-31
+
+- Fixed ASR aborting a whole media job when a chunk reply contained speech text but no language tag (`Unsupported detected language: .`). Qwen3-ASR sometimes omits `<|lang:…|>` on the opening chunk; such chunks are now deferred until a later chunk reveals the language, then retried with that language forced so they get word timestamps and are cached as usual.
+- If no chunk yields a supported language, the job now stops with a clear `Could not detect the spoken language … Use --source CODE` message instead of a blank language error. `run`, `translate`, `make` and `subtitle INPUT` keep their previous options and cache keys, so existing caches and commands remain compatible.
+- Added ASR tests for deferred language resolution, all-undetected failure guidance, and forced-language retries without word timestamps (57 tests total). Documented the behavior in both architecture notes and troubleshooting tables.
+
 ## 0.5.0 — 2026-12-31
 
 - Added a resource-aware two-lane scheduler for folder jobs. A bounded pool of low-priority FFmpeg workers prefetches 16 kHz mono audio for upcoming media files in parallel (default `max(2, min(4, CPU count // 4))`, configurable with `--extract-workers`, `0` disables), while ASR and translation stay in one serial heavy lane so the shared GPU/Metal memory is not oversubscribed.
