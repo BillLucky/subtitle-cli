@@ -18,6 +18,7 @@
 | --- | --- |
 | `src/subtitle_cli/cli.py` | 参数解析，`run`/`translate` 流程编排，输出锁，字幕渲染与 QA 报告 |
 | `src/subtitle_cli/make.py` | 文件/文件夹规划，双通道调度器，音频预取池，逐任务 `status.json`，批次汇总与失败隔离 |
+| `src/subtitle_cli/deliver.py` | 干净成片布局：视频与同名语言字幕配对、视频链接/复制/移动/跳过、过程文件分离、`delivery.json` |
 | `src/subtitle_cli/asr.py` | 音频提取与缓存，MLX Qwen3-ASR 95 秒分块识别，转写缓存，提示词回声清理 |
 | `src/subtitle_cli/layout.py` | 显示宽度计算、词清理、异常时间戳修复、动态规划切句、换行 |
 | `src/subtitle_cli/translate.py` | Chat Completions 客户端、带上下文的批次翻译、响应校验与修复、翻译缓存、拆分与缓存回写 |
@@ -92,6 +93,15 @@ subtitle INPUT
 - 本地翻译服务通常保持 `[llm] workers = 2`，除非服务端声明支持更高并发解码。
 - 远端翻译接口下仍建议重任务通道保持串行；音频预取的重叠依然有效。
 
+## 成片布局与过程信息分离
+
+`make` 面向处理过程：每个标题单独一个文件夹，里面是字幕轨、JSON 报告、`status.json` 与 `.state/`。播放器和媒体库则习惯在视频旁边寻找主名相同、带语言标记的字幕（`Lesson One.mp4`、`Lesson One.en.srt`、`Lesson One.zh.srt`）。`deliver.py` 在不重新编码、不重新切句的前提下把两种形态连接起来：
+
+- **发现：** 扫描项目中的 `<name>.<语言>.<格式>`（`srt` 或 `vtt`）字幕文件，从 `<name>.source.json` 的第一项读取源视频路径，缺失时回退到 `batch-status.json`。相对子目录在成片目录中保持同名结构。
+- **视频放置：** `--video-mode link`（默认）在成片目录为源视频建立硬链接，硬链接失败（例如跨文件系统）时回退为符号链接；`copy` 复制；`move` 重命名（跨设备时复制后替换），目标已存在且不是同一文件时拒绝覆盖；`none` 不放置视频。硬链接与原文件共享 inode，不占额外磁盘空间，源目录保持不变，除非用户自行删除或选择 `move`。
+- **字幕与过程文件：** 默认只复制字幕，项目目录不动。加 `--relocate` 时字幕移入成片目录；同时给出 `--meta DIR` 时，剩余的所有 JSON 报告、状态文件、日志与 `.state/` 目录移入独立的过程信息文件夹，清空后的标题目录与项目目录会被删除。`delivery.json` 记录每个动作、失败项以及项目目录是否被移除。目标路径冲突、目录重叠，以及 `--meta` 未配合 `--relocate`，都会在改动任何文件前报错。
+- **批次集成：** `make --deliver DIR` 在批次结束后执行同样的非破坏性交付步骤；它只接受 `link`、`copy`、`none`，确保批次验证成功前不会移动源视频。
+
 ## 失败隔离与断点续跑
 
 ### 状态文件
@@ -115,8 +125,8 @@ subtitle INPUT
 
 ## 测试与验证
 
-- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（61 项）。
-- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json` 实时更新（含阶段进度）、重跑跳过已完成任务、音频预取就绪与 Markdown 报告；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源、HTTP 诊断、未翻译降级与整段空隙延展。共 66 项测试。
+- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（79 项）。
+- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json` 实时更新（含阶段进度）、重跑跳过已完成任务、音频预取就绪、Markdown 报告与 `--deliver`；`deliver` 测试验证硬链接、符号链接回退、复制/移动/跳过模式、双文件夹重组、过程信息分离、嵌套目录、缺失源视频、路径校验与 CLI 命令；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源、HTTP 诊断、未翻译降级与整段空隙延展。
 - 浏览器脚本语法检查：`node --check src/subtitle_cli/studio/app.js`。
 - 环境变化后的真实 ASR 冒烟测试：`uv sync --locked --extra mlx`，再对示例媒体运行 `--duration 5 --offline --original-only`。
 

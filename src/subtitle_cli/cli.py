@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .asr import ALIGNER, MODEL, capture, remove_context_echo
 from .core import LANGUAGES, Cue, SubtitleError, atomic_write, write_json
+from .deliver import VIDEO_MODES, default_delivery, deliver_project
 from .formats import (
     FORMATS,
     protect_dialogue_prefix,
@@ -292,6 +293,46 @@ def parser() -> argparse.ArgumentParser:
         default=None,
         help="Parallel audio extraction workers for folder jobs (0 disables prefetch; default: auto)",
     )
+    automatic.add_argument(
+        "--deliver",
+        type=Path,
+        help="Also assemble a clean playback folder (videos + subtitles) at this path",
+    )
+    automatic.add_argument(
+        "--video-mode",
+        choices=VIDEO_MODES,
+        help="How --deliver places source videos (default: link)",
+    )
+
+    pack = sub.add_parser(
+        "deliver",
+        help="Assemble a clean playback folder with videos and matching subtitles",
+    )
+    pack.add_argument(
+        "project", type=Path, help="Output folder produced by make, run or translate"
+    )
+    pack.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="Delivery folder (default: sibling <name>.delivery)",
+    )
+    pack.add_argument(
+        "--meta",
+        type=Path,
+        help="Folder for JSON, status and cache files (requires --relocate)",
+    )
+    pack.add_argument(
+        "--video-mode",
+        choices=VIDEO_MODES,
+        default="link",
+        help="How source videos enter the delivery folder: link, copy, move or none (default: link)",
+    )
+    pack.add_argument(
+        "--relocate",
+        action="store_true",
+        help="Move subtitles out of the project; with --meta move process files too and remove emptied folders",
+    )
 
     convert = sub.add_parser(
         "convert", help="Convert UTF-8 SRT / WebVTT to SRT, VTT or plain text"
@@ -322,7 +363,16 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     cli = parser()
     arguments = sys.argv[1:]
-    commands = {"run", "translate", "make", "convert", "check", "languages", "studio"}
+    commands = {
+        "run",
+        "translate",
+        "make",
+        "convert",
+        "check",
+        "languages",
+        "studio",
+        "deliver",
+    }
     if arguments and arguments[0] not in commands and not arguments[0].startswith("-"):
         arguments = ["make", *arguments]
     args = cli.parse_args(arguments)
@@ -337,6 +387,17 @@ def main() -> int:
             from .studio_server import serve
 
             serve(args)
+        elif args.command == "deliver":
+            project = args.project.expanduser().resolve()
+            report = deliver_project(
+                project,
+                args.output or default_delivery(project),
+                meta=args.meta,
+                video_mode=args.video_mode,
+                relocate=args.relocate,
+                progress=progress,
+            )
+            print(report["output"])
         elif args.command == "languages":
             for code, label in LANGUAGES.items():
                 print(f"{code}\t{label}")

@@ -18,6 +18,8 @@ LANGUAGES = {
 }
 CJK = {"zh", "ja"}
 LANGUAGE_CODES = {name.lower(): code for code, name in LANGUAGES.items()}
+MEDIA = {".mp4", ".mkv", ".mov", ".webm", ".mp3", ".m4a", ".wav", ".flac"}
+SUBTITLES = {".srt", ".vtt"}
 
 
 class SubtitleError(Exception):

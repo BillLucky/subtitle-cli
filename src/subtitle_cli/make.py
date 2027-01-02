@@ -21,11 +21,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .asr import ALIGNER, MODEL, audio_cache_path, extract_audio, transcript_cache_path
-from .core import LANGUAGES, SubtitleError, atomic_write, write_json
+from .core import (
+    LANGUAGES,
+    MEDIA,
+    SUBTITLES,
+    SubtitleError,
+    atomic_write,
+    write_json,
+)
+from .deliver import deliver_project, overlaps
 from .formats import read_cues
 
-MEDIA = {".mp4", ".mkv", ".mov", ".webm", ".mp3", ".m4a", ".wav", ".flac"}
-SUBTITLES = {".srt", ".vtt"}
 MAX_EXTRACT_WORKERS = 8
 
 
@@ -342,6 +348,22 @@ def process(args) -> None:
             f"--extract-workers must be an integer from 0 to {MAX_EXTRACT_WORKERS}"
         )
 
+    deliver_to = getattr(args, "deliver", None)
+    video_mode = getattr(args, "video_mode", None)
+    if video_mode is not None and deliver_to is None:
+        raise SubtitleError("--video-mode requires --deliver")
+    delivery_root = None
+    if deliver_to is not None:
+        delivery_root = Path(deliver_to).expanduser().resolve()
+        if overlaps(root, delivery_root):
+            raise SubtitleError("Delivery folder must be outside the project folder")
+        video_mode = video_mode or "link"
+        if video_mode == "move":
+            raise SubtitleError(
+                "--deliver does not move source videos; "
+                "run `subtitle deliver --video-mode move` after the batch"
+            )
+
     jobs = []
     for index, source in enumerate(files, 1):
         subtitle = source.suffix.lower() in SUBTITLES
@@ -647,6 +669,14 @@ def process(args) -> None:
                 + names
                 + f". See {root / 'batch-status.json'}; rerun the same command to resume."
             )
+
+    if delivery_root is not None:
+        deliver_project(
+            root,
+            delivery_root,
+            video_mode=video_mode,
+            progress=progress,
+        )
 
     if failures:
         names = ", ".join(item["name"] for item in failures[:3])

@@ -61,7 +61,7 @@ subtitle make video.mp4 --source en --config /path/to/config.toml
 
 单个任务失败时，批次会把错误写入该任务的 `status.json`，继续处理剩余文件，并在总结后以状态码 `1` 退出。用同一命令重跑会跳过已完成配对，并利用已缓存的 ASR 分块与翻译批次重试失败或中断的任务。`<输出目录>/batch-status.json` 会列出每个任务的状态、起止时间、耗时、字幕条数与失败原因，并在每次任务状态变化后原子重写，运行中即可查看实时进度。任务运行期间，其 `status.json` 与批次条目还会记录当前 `stage`（`extract`、`asr`、`segment`、`translate`）以及 `value`、`total`、`unit`。日志行前缀本地时间 `[HH:MM:SS]`，收到 `SIGTERM` 会记为 `interrupted`，完成任务打印 `[i/N] Complete: <文件> (547 条, 16m48s)`；文件夹运行还会写入 `<output>/batch-report.md` 复核表格。监控方法与调参经验见 [长时间批处理运维](operations.zh-CN.md)。
 
-`make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner`、`--audio-track` 和 `--extract-workers`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。需要更细的控制时继续使用 `run`、`translate`。
+`make` 支持 `--source`、`--config`、`--context`、`--offline`、`--also`、`--format`、`--asr-model`、`--aligner`、`--audio-track`、`--extract-workers`、`--deliver` 和 `--video-mode`；格式必须包含 SRT。文件夹输出目录必须位于输入文件夹外。`--offline` 只约束 ASR 模型下载，翻译仍调用配置的端点。`--deliver DIR` 会在批次结束后生成干净成片目录，只链接、复制或跳过源视频，不移动原文件；需要移动源视频时在确认批次成功后单独运行 `subtitle deliver --video-mode move`。需要更细的控制时继续使用 `run`、`translate`。
 
 ## 选择工作流
 
@@ -75,6 +75,7 @@ subtitle make video.mp4 --source en --config /path/to/config.toml
 | 仅在本地识别原文 | `run INPUT --original-only` | 只生成原语言字幕，跳过翻译 |
 | 转换字幕格式 | `convert INPUT OUTPUT` | SRT、WebVTT 或纯文本 |
 | 校验配套字幕 | `check EN.srt ZH.srt` | 校验时间轴并报告排版提示数量 |
+| 视频与字幕同目录交付 | `deliver PROJECT -o LIBRARY` | 干净成片目录，视频与语言字幕同名配对 |
 | 审校并制作交付文件 | `studio --en EN.srt --zh ZH.srt` | 本地浏览器编辑器 |
 
 `run` 接受 FFmpeg 能够解码的媒体，例如 MKV、MP4、WAV、MP3、M4A，实际取决于所用编码。它对所选音轨进行语音识别，不读取视频内嵌字幕，也不识别画面上烧录的文字。已有文本字幕轨时，可使用下文的[内嵌字幕提取流程](#提取内嵌字幕)。
@@ -294,9 +295,45 @@ subtitle make INPUT [--source CODE] [--config PATH] [--context TEXT]
                     [--format LIST] [--also CODE] [--offline] [--force]
                     [--asr-model ID_OR_DIR] [--aligner ID_OR_DIR]
                     [--audio-track N] [--extract-workers N]
+                    [--deliver DIR] [--video-mode link|copy|none]
 ```
 
-`make` 也可简写为 `subtitle INPUT`。它会规划单个文件或递归发现的文件夹：有可用字幕时路由到 `translate`，媒体则走 `run`，并按路径顺序处理。共用选项与 `run`、`translate` 一致；`--force` 忽略已完成配对，`--extract-workers` 设置并行音频预取池大小（`0`–`8`，`0` 关闭预取，默认值随 CPU 核数决定）。同一时刻只运行一个 ASR/翻译任务；后续若干媒体文件的音频提取会以低优先级 FFmpeg 提前并行进行。
+`make` 也可简写为 `subtitle INPUT`。它会规划单个文件或递归发现的文件夹：有可用字幕时路由到 `translate`，媒体则走 `run`，并按路径顺序处理。共用选项与 `run`、`translate` 一致；`--force` 忽略已完成配对，`--extract-workers` 设置并行音频预取池大小（`0`–`8`，`0` 关闭预取，默认值随 CPU 核数决定）。同一时刻只运行一个 ASR/翻译任务；后续若干媒体文件的音频提取会以低优先级 FFmpeg 提前并行进行。`--deliver DIR` 在批次正常结束后对已完成任务生成成片目录（字幕复制、项目保留），`--video-mode` 默认为 `link`，可设为 `copy` 或 `none`；不允许 `move`，以免批次失败时源视频已离开原位。`--video-mode` 必须与 `--deliver` 同时使用。
+
+### `deliver`
+
+```text
+subtitle deliver PROJECT [-o DIR] [--meta DIR] [--relocate]
+                         [--video-mode link|copy|move|none]
+```
+
+`PROJECT` 是 `make`、`run` 或 `translate` 生成的输出目录。`deliver` 把成片整理成播放器和媒体库通用的结构：视频与语言标记字幕放在同一个文件夹并使用相同的文件名主名，例如 `Lesson One.mp4`、`Lesson One.en.srt`、`Lesson One.zh.srt`。VLC、IINA、mpv、Plex、Jellyfin 等会自动识别这些字幕并按语言切换。`-o/--output` 指定成片目录，省略时使用项目旁边的 `<名称>.delivery`（去掉 `.subtitles` 后缀）。
+
+`--video-mode` 控制源视频如何进入成片目录：
+
+| 模式 | 行为 |
+| --- | --- |
+| `link`（默认） | 在成片目录为源视频建立硬链接，不占额外空间，原文件保持原位；无法硬链接时回退为符号链接 |
+| `copy` | 复制源视频到成片目录，原文件保持原位 |
+| `move` | 把源视频移动到成片目录；目标已存在且不是同一文件时拒绝覆盖 |
+| `none` | 不放置视频，只交付字幕 |
+
+默认不修改项目目录：字幕复制到成片目录，项目中的字幕与 JSON 保持原样，成片动作记录在项目根目录的 `delivery.json`。加 `--relocate` 后，字幕从项目移到成片目录并清理空目录；同时提供 `--meta DIR` 时，每个标题的 `*.qa.json`、`*.source.json`、`status.json`、`.state/`，以及项目根目录的 `batch-status.json`、`batch-report.md`、日志和 `delivery.json` 全部移到过程信息目录，清空后的项目目录会被删除。`--meta` 必须与 `--relocate` 一起使用，且不能位于项目或成片目录内。
+
+视频来源优先读取 `<name>.source.json` 的第一项（媒体路径），缺失时回退到 `batch-status.json` 中该任务的 `input`。文件夹结构会保留：输入的子目录在成片目录中对应同名子目录。目标文件名与其它标题冲突、成片目录位于项目内，或 `--meta` 与项目/成片目录重叠时直接报错。找不到源视频的字幕仍会交付，但该标题记为失败，命令以状态码 `1` 结束并在 `delivery.json` 的 `failures` 中列出。重复运行是幂等的：已链接、已复制或已移动的视频会被识别并跳过。
+
+```sh
+# 只生成成片目录，不改动处理项目
+subtitle deliver "videos.subtitles" -o "videos.delivery"
+
+# 重组成两个文件夹：成片目录（硬链接视频 + 字幕）与过程信息目录
+subtitle deliver "videos.subtitles" -o "videos.delivery" \
+  --meta "videos.process" --relocate
+
+# 把源视频也移入成片目录，并移除清空后的项目与原视频目录
+subtitle deliver "videos.subtitles" -o "videos.delivery" \
+  --meta "videos.process" --video-mode move --relocate
+```
 
 ### `convert`
 
@@ -431,6 +468,8 @@ output/interview/
 
 成功重跑会直接替换同名输出文件，不弹出确认。需要保留旧版本时，请使用新目录或新 `--name`。每个文件单独原子写入，但整组文件不是一次文件系统事务。生成的字幕路径写入标准输出，进度和错误写入标准错误。
 
+需要把视频和字幕放到一起交付时使用 `deliver`：成片目录中的命名遵循播放器与媒体库约定（`<stem>.<语言>.<格式>`，如 `interview.en.srt`、`interview.zh.srt`），因此在同一目录的 `interview.mp4` 会被自动识别。`deliver` 每次运行都会在项目根目录（`--meta` 时为过程信息目录）写入 `delivery.json`，记录每个标题的视频来源、视频处理方式（`linked`、`symlinked`、`copied`、`moved`、`in place`、`not placed` 等）、交付的字幕文件、失败原因以及项目目录是否已移除。
+
 ## 提取内嵌字幕
 
 视频已有文本字幕轨时，可以先用 FFmpeg 查看并提取，再翻译提取的文件：
@@ -476,6 +515,8 @@ Studio 的 Ctrl+C 属于正常服务关闭。将处理命令接入脚本时，�
 | 音轨选择失败 | 用 `ffprobe` 检查，使用有效且从 0 开始的 `--audio-track` |
 | 提示 “Another run is writing” | 等待正在运行的任务，或换输出目录；不要删除运行中的锁 |
 | 文件夹中部分任务失败 | 查看 `<输出目录>/batch-status.json` 和失败任务的 `status.json`，修复原因后重跑同一命令；已完成任务会跳过，失败任务从缓存的转写稿与翻译批次续跑 |
+| `deliver` 报 `video source not found` | 源视频被移动或删除；恢复位置后重跑，或用 `--video-mode none` 只交付字幕 |
+| `deliver` 报 `Delivery path collision` | 两个标题映射到成片目录中的同一路径；调整 `--name` 或分批交付 |
 | 时间轴不一致或重叠校验失败 | 修复源时间轴，或重新选择正确配套的两份文件 |
 | 过长字幕仍通过 `check` | 检查提示数量并审校对应条目，交付前使用 Studio 的规范检查 |
 | 浏览器视频不显示 | 制作浏览器兼容的预览文件，通过 `--media` 加载 |

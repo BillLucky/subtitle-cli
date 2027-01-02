@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -381,6 +382,97 @@ class MakeTests(unittest.TestCase):
             ):
                 process(args)
             self.assertEqual(sorted(extracted), ["a", "b"])
+
+
+    def test_folder_delivery_groups_video_with_subtitles_and_keeps_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            video = folder / "a.mp4"
+            video.write_bytes(b"video-bytes")
+            output = Path(temporary) / "project"
+            delivery = Path(temporary) / "library"
+            args = SimpleNamespace(
+                input=folder,
+                output=output,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+                deliver=delivery,
+                video_mode="link",
+            )
+
+            def export(job):
+                job.output.mkdir(parents=True, exist_ok=True)
+                for language in ("en", "zh"):
+                    (job.output / f"{job.name}.{language}.srt").write_text(
+                        render([Cue(500, 1800, "Hello.")], "srt")
+                    )
+
+            with patch("subtitle_cli.cli.export_tracks", side_effect=export):
+                process(args)
+
+            delivered = delivery / "a.mp4"
+            self.assertTrue(delivered.is_file())
+            self.assertTrue(os.path.samefile(video, delivered))
+            self.assertTrue((delivery / "a.en.srt").is_file())
+            self.assertTrue((delivery / "a.zh.srt").is_file())
+            self.assertTrue((output / "a" / "a.source.json").is_file())
+            self.assertTrue((output / "delivery.json").is_file())
+
+    def test_deliver_options_require_each_other(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "input"
+            folder.mkdir()
+            video = folder / "a.mp4"
+            video.write_bytes(b"video")
+            base = dict(
+                input=folder,
+                output=Path(temporary) / "project",
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+            )
+            with self.assertRaises(SubtitleError) as result:
+                process(
+                    SimpleNamespace(
+                        **base, deliver=None, video_mode="copy"
+                    )
+                )
+            self.assertIn("--video-mode requires --deliver", str(result.exception))
+            with self.assertRaises(SubtitleError) as result:
+                process(
+                    SimpleNamespace(
+                        **base,
+                        deliver=Path(temporary) / "library",
+                        video_mode="move",
+                    )
+                )
+            self.assertIn("does not move source videos", str(result.exception))
+            with self.assertRaises(SubtitleError):
+                process(
+                    SimpleNamespace(
+                        **base,
+                        deliver=base["output"] / "library",
+                        video_mode="link",
+                    )
+                )
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
 - **默认支持断点续跑。** 已完成的 ASR 分块与翻译批次缓存在 `.state/`。按 Ctrl+C 中断后，用同一命令、同一输出目录重跑即可接着做。
 - **面向真实批量任务。** `subtitle /path/to/folder` 会把整个文件夹规划成一个可续跑的批次：后续视频的音频提取在 CPU 上并行预取，语音识别与翻译共用一条串行的 GPU 重任务通道。单个文件失败会被记录并跳过，其余文件继续跑完；重跑同一命令即可从缓存重试失败项。需要按清单排队时仍可使用 `scripts/batch_subtitles.py`。
 - **校对与交付一站完成。** 波形试听、双轨同步改文字与时间码、拆分/合并预览、刷新后仍可撤销、术语表替换、行宽与读速检查、自定义交付规格、逐帧时间工具，以及基于文件的审阅交接。
+- **成片与过程信息分离。** `subtitle deliver` 把视频和同名语言标记字幕（`<name>.mp4`、`<name>.en.srt`、`<name>.zh.srt`）放进同一个成片文件夹，VLC、IINA、mpv、Plex、Jellyfin 等播放器与媒体库会自动识别并切换字幕轨；JSON、状态和缓存可单独放进过程信息文件夹。视频默认用硬链接（不占额外空间、不改动原文件），也可复制、移动或只交付字幕。
 
 ## 环境要求
 
@@ -93,6 +94,7 @@ output/interview/
 | 只输出原文轨，全程本地 | `subtitle run video.mp4 --source en --offline --original-only -o output/source` |
 | 转换字幕格式 | `subtitle convert episode.en.srt episode.en.vtt`（SRT、VTT、TXT） |
 | 校验两轨字幕 | `subtitle check episode.en.srt episode.zh.srt` |
+| 视频与字幕放到一起、分离过程文件 | `subtitle deliver "output/project" -o "library" --meta "process" --relocate` |
 | 校对、修改并导出 | `subtitle studio --media video.mp4 --en episode.en.srt --zh episode.zh.srt` |
 | 查看语言代码 | `subtitle languages` |
 
@@ -112,6 +114,45 @@ output/interview/
 源文件路径、大小、修改时间、选项与两轨时间码都一致时，已完成的配对会被跳过；更换模型或配置后需要重做时加 `--force`。输出默认放在输入旁边的 `<input>.subtitles`，也可以用 `-o` 指定输入目录之外的位置。
 
 需要续跑时重跑同一命令即可：已完成配对自动跳过，失败或中断的任务从已缓存的 ASR 分块和翻译批次继续，未处理任务接着执行。在不再需要续跑之前，请保留每个输出目录中的 `.state/`。
+
+### 成片目录与过程信息
+
+`make` 的输出按标题分目录，适合处理与续跑，但播放器不会自动去子目录里找字幕。`subtitle deliver` 把成品整理成播放器和媒体库通用的结构：视频与语言标记字幕同名、同目录。
+
+```sh
+# 生成干净的成片目录：默认硬链接视频（原文件不动），复制字幕，项目保留
+subtitle deliver "videos.subtitles" -o "videos.delivery"
+
+# 整理成两个文件夹：成片目录 + 过程信息目录，并移除清空后的项目目录
+subtitle deliver "videos.subtitles" -o "videos.delivery" \
+  --meta "videos.process" --relocate
+
+# 生产时一步到位：批次结束后自动生成成片目录
+subtitle make "/path/to/videos" -o "videos.subtitles" \
+  --deliver "videos.delivery" --video-mode link
+```
+
+整理后：
+
+```text
+videos.delivery/                    # 成片文件夹：只放视频与字幕
+  Lesson One.mp4
+  Lesson One.en.srt
+  Lesson One.zh.srt
+videos.process/                     # 过程信息文件夹：JSON、状态、日志与缓存
+  batch-status.json
+  batch-report.md
+  delivery.json
+  Lesson One/
+    Lesson One.qa.json
+    Lesson One.source.json
+    status.json
+    .state/
+```
+
+- `--video-mode link`（默认）在成片目录为源视频创建硬链接，不占额外空间也不改动原位置；跨文件系统等无法硬链接时回退为符号链接。`copy` 复制视频，`move` 把源视频移动到成片目录，`none` 只交付字幕。`make --deliver` 只接受 `link`、`copy`、`none`，避免批次尚未确认成功就移动源视频。
+- 未加 `--relocate` 时项目目录保持原样，只向成片目录复制字幕并放置视频。加 `--relocate` 会把字幕移到成片目录并清理空目录；同时给出 `--meta` 时，所有 JSON、状态、日志、`delivery.json` 与 `.state/` 都移到过程信息文件夹，清空的项目目录会被删除。
+- 视频来源优先取 `<name>.source.json`，缺失时回退到 `batch-status.json`；源视频找不到时字幕仍会交付，命令以失败结束并在 `delivery.json` 中列出问题。成片目录可重复运行，硬链接、已复制或已移动的视频会被识别并跳过。
 
 ### 清单队列
 
@@ -204,6 +245,7 @@ ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 \
 | `Configure [llm] base_url and model` | 创建配置文件、传 `--config`、设置环境变量，或改用 `run --original-only` |
 | `Cannot lay out speech near Ns` | 升级到最新版本；旧版本遇到混合文字或超长 ASR token 会失败。用同一输出目录重跑可复用已缓存的转写稿 |
 | 文件夹中部分任务失败 | 查看 `<输出目录>/batch-status.json` 与失败任务的 `status.json`，修复原因后重跑同一命令；已完成任务会跳过，失败任务从缓存续跑 |
+| `deliver` 报 `video source not found` | 源视频已被移动或删除；恢复视频位置后重跑，或加 `--video-mode none` 只交付字幕 |
 | `Local ASR could not initialize` / 无 Metal 设备 | 在可访问 GPU 的正常 Apple Silicon 桌面会话中运行；重新下载权重无法解决 |
 | 翻译 HTTP 或连接错误 | 错误行会给出请求地址、模型与配置来源；据此检查端点、密钥和网络，再用同一输出目录重跑 |
 | 端点拒绝 JSON 模式 | 设置 `json_mode = false`；端点不支持时不要启用 `qwen_thinking` |

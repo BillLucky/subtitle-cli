@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0 — 2027-01-02
+
+- Added `subtitle deliver PROJECT [-o DIR]`: builds a clean playback folder that pairs each video with its subtitles using the player/media-server convention (`Name.mp4`, `Name.en.srt`, `Name.zh.srt` in one folder), so VLC, IINA, mpv, Plex, and Jellyfin pick up both tracks automatically. Subtitles are copied by default and existing project files stay in place.
+- `--video-mode link|copy|move|none` chooses how source videos enter the delivery folder. `link` (default) creates a hard link next to the subtitles and falls back to a symbolic link when hard links are unavailable, so the original video is never moved and no extra disk space is used. `copy` duplicates, `move` relocates the original, and `none` delivers subtitles only.
+- `--relocate` moves subtitles out of the project folder, and `--meta DIR` additionally moves every JSON report, status file, log, and `.state` cache into a separate process-information folder, removing the emptied project folder. The result is two clean folders: deliverables and process records. Each run writes `delivery.json` listing every action and any failures.
+- `subtitle make ... --deliver DIR [--video-mode MODE]` runs the same delivery step at the end of a folder batch, so production needs one command. It only links, copies, or skips videos; moving sources is left to the standalone command after the batch finishes.
+- Added 13 tests covering hard links, symlink fallback, copy/move/none modes, two-folder relocation, metadata separation, nested folders, missing sources, folder validation, the CLI command, and `make --deliver` (79 tests total).
+
 ## 0.6.0 — 2026-12-31
 
 - Progress lines on stderr now start with a local `[HH:MM:SS]` timestamp, so a long unattended log shows exactly when each stage started and finished.

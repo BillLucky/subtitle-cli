@@ -49,3 +49,5 @@ python3 /path/to/subtitle-studio/scripts/subtitle.py --help
 `translate` 保留导入字幕的分句，原来过长的句子不会自动拆开。需要处理长句、换行、读速或译文时，用 `studio --media ... --en ... --zh ...` 复听、拆句、重排并用 Quality check 验收。CLI 检查阈值与 Studio 自定义交付规格不同；两者不可混称。预览压缩显示不等于实际字幕已经修复。导出编辑后的两轨，并重新检查导出的文件。
 
 交付时给出实际生成的中英字幕路径、可选原轨/其他语言、QA 结果和仍需人工复核的片段。没有复听、未确认术语或未调用真实翻译模型时，按实际验证范围说明。
+
+需要让播放器自动加载字幕时，用 `deliver PROJECT -o DIR` 把视频与同名语言字幕放进同一个成片目录（默认硬链接视频、复制字幕、不改动项目）；加 `--meta DIR --relocate` 可把 JSON、状态、日志与缓存迁到独立的过程信息文件夹，并用 `--video-mode move` 把源视频移入成片目录。`make --deliver DIR` 可在批次结束时直接生成成片目录。

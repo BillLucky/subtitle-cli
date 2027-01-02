@@ -14,6 +14,7 @@ Local subtitle studio for bilingual delivery: transcribe video and audio with on
 - **Resumable by default.** Completed ASR chunks and translation batches are cached under `.state/`. Press Ctrl+C, rerun the same command, and the job continues where it stopped.
 - **Built for real batches.** `subtitle /path/to/folder` plans a resumable batch: upcoming audio extractions run in parallel on the CPU while recognition and translation share one serial GPU lane. A failed file is recorded and skipped so the rest can finish; rerun the same command to retry it from its cache. `scripts/batch_subtitles.py` remains available for manifest-driven queues.
 - **Review and deliver in one place.** Waveform editing, shared text and timing edits, split/merge previews, undo that survives reloads, glossary replacements, reading-speed and line-width checks, custom delivery profiles, frame-stepping timing tools, and file-based review handoff.
+- **Clean deliverables, separate process files.** `subtitle deliver` pairs each video with language-tagged subtitles of the same stem (`<name>.mp4`, `<name>.en.srt`, `<name>.zh.srt`) in one playback folder, so VLC, IINA, mpv, Plex, and Jellyfin load both tracks automatically. JSON reports, status files, and caches can move to a separate process folder. Videos are hard-linked by default (no extra disk space, original untouched), or can be copied, moved, or left out.
 
 ## Requirements
 
@@ -93,6 +94,7 @@ output/interview/
 | Source track only, fully local | `subtitle run video.mp4 --source en --offline --original-only -o output/source` |
 | Convert between formats | `subtitle convert episode.en.srt episode.en.vtt` (SRT, VTT, TXT) |
 | Validate a paired delivery | `subtitle check episode.en.srt episode.zh.srt` |
+| Pair videos with subtitles and split process files | `subtitle deliver "output/project" -o "library" --meta "process" --relocate` |
 | Review, edit, and export | `subtitle studio --media video.mp4 --en episode.en.srt --zh episode.zh.srt` |
 | List supported language codes | `subtitle languages` |
 
@@ -112,6 +114,45 @@ Scheduling is resource-aware:
 A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
 
 To resume, rerun the same command. Completed pairs are skipped, failed or interrupted jobs are retried from their cached ASR chunks and translation batches, and pending jobs continue. Keep each output's `.state/` directory until you no longer need to resume.
+
+### Delivery folder and process files
+
+`make` stores results in per-title folders, which suits processing and resuming but not players: they do not look inside subfolders for subtitles. `subtitle deliver` lays out the finished material the way players and media servers expect, with the video and its language-tagged subtitles sharing one folder and one stem.
+
+```sh
+# Clean playback folder: hard-link videos (original untouched), copy subtitles, keep the project
+subtitle deliver "videos.subtitles" -o "videos.delivery"
+
+# Split into two folders: deliverables and process information; remove the emptied project
+subtitle deliver "videos.subtitles" -o "videos.delivery" \
+  --meta "videos.process" --relocate
+
+# One-step production: assemble the delivery folder when the batch ends
+subtitle make "/path/to/videos" -o "videos.subtitles" \
+  --deliver "videos.delivery" --video-mode link
+```
+
+The resulting layout:
+
+```text
+videos.delivery/                    # deliverables: videos and subtitles only
+  Lesson One.mp4
+  Lesson One.en.srt
+  Lesson One.zh.srt
+videos.process/                     # process information: JSON, status, logs and caches
+  batch-status.json
+  batch-report.md
+  delivery.json
+  Lesson One/
+    Lesson One.qa.json
+    Lesson One.source.json
+    status.json
+    .state/
+```
+
+- `--video-mode link` (default) creates a hard link to the source video inside the delivery folder, using no extra disk space and leaving the original where it is; when hard links are unavailable (for example across filesystems) it falls back to a symbolic link. `copy` duplicates the video, `move` relocates the original into the delivery folder, and `none` delivers subtitles only. `make --deliver` accepts only `link`, `copy`, and `none`, so a batch never moves source videos before you have verified it succeeded.
+- Without `--relocate`, the project folder stays exactly as it was; subtitles are copied into the delivery folder and videos are placed there. With `--relocate`, subtitles are moved out and emptied folders are cleaned up; when `--meta` is also given, every JSON report, status file, log, `delivery.json`, and `.state/` cache moves to the process folder and the emptied project folder is removed.
+- Video sources come from `<name>.source.json`, falling back to `batch-status.json`. If a source video is missing, its subtitles are still delivered, the command exits with an error, and `delivery.json` records the problem. The delivery folder can be rebuilt repeatedly: existing hard links, copied files, and already-moved videos are detected and kept.
 
 ### Manifest queue
 
@@ -203,6 +244,7 @@ Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KE
 | `Configure [llm] base_url and model` | Create the config, pass `--config`, set the environment variables, or use `run --original-only` |
 | `Cannot lay out speech near Ns` | Update to the latest release; older builds failed on mixed-script or overlong ASR tokens. Rerun into the same output directory to reuse the cached transcript |
 | Some folder jobs failed | Read `<output>/batch-status.json` and the failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cache |
+| `deliver` reports `video source not found` | The source video was moved or deleted; restore it and rerun, or pass `--video-mode none` to deliver subtitles only |
 | `Local ASR could not initialize` / no Metal device | Run in a normal Apple Silicon desktop session with GPU access; downloading weights again will not help |
 | Translation HTTP or connection error | The error line names the request URL, model and config origin; check endpoint, key and network, then rerun into the same output directory |
 | Endpoint rejects JSON mode | Set `json_mode = false`; omit `qwen_thinking` unless the endpoint supports it |
