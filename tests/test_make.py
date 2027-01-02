@@ -62,9 +62,13 @@ class MakeTests(unittest.TestCase):
                 process(args)
                 process(args)
                 run.assert_called_once()
-            stamp = json.loads((output / "lesson.source.json").read_text())
+            process_root = output.with_name(output.name + ".process")
+            stamp = json.loads((process_root / "lesson.source.json").read_text())
             self.assertEqual(stamp[0], str(source.resolve()))
             self.assertEqual(stamp[3], "en")
+            self.assertTrue((output / "lesson.en.srt").is_file())
+            self.assertTrue((output / "lesson.zh.srt").is_file())
+            self.assertFalse((output / "lesson.qa.json").exists())
 
     def test_folder_continues_after_failure_and_resumes_only_failed_job(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -104,17 +108,20 @@ class MakeTests(unittest.TestCase):
                         render([Cue(500, 1800, "Hello.")], "srt")
                     )
 
+            process_root = output.with_name(output.name + ".process")
             with patch("subtitle_cli.cli.export_tracks", side_effect=export):
                 with self.assertRaises(SubtitleError) as result:
                     process(args)
                 self.assertIn("b", str(result.exception))
                 self.assertEqual(called, ["a.en.srt", "b.en.srt", "c.en.srt"])
-                summary = json.loads((output / "batch-status.json").read_text())
+                summary = json.loads((process_root / "batch-status.json").read_text())
                 self.assertEqual(summary["complete"], 2)
                 self.assertEqual(summary["failed"], 1)
                 self.assertEqual(summary["failures"][0]["name"], "b")
+                self.assertEqual(summary["output"], str(output.resolve()))
+                self.assertEqual(summary["process"], str(process_root.resolve()))
                 failed = json.loads(
-                    (output / "b" / "status.json").read_text()
+                    (process_root / "b" / "status.json").read_text()
                 )
                 self.assertEqual(failed["state"], "failed")
                 self.assertEqual(failed["error"], "LLM HTTP 403")
@@ -124,16 +131,27 @@ class MakeTests(unittest.TestCase):
                     [job["state"] for job in summary["jobs"]],
                     ["complete", "failed", "complete"],
                 )
+                self.assertEqual(
+                    [job["process"] for job in summary["jobs"]],
+                    [
+                        str((process_root / "a").resolve()),
+                        str((process_root / "b").resolve()),
+                        str((process_root / "c").resolve()),
+                    ],
+                )
+                self.assertEqual(
+                    {job["output"] for job in summary["jobs"]}, {str(output.resolve())}
+                )
 
                 called.clear()
                 with patch("subtitle_cli.cli.export_tracks", side_effect=export):
                     process(args)
                 self.assertEqual(called, ["b.en.srt"])
-                summary = json.loads((output / "batch-status.json").read_text())
+                summary = json.loads((process_root / "batch-status.json").read_text())
                 self.assertEqual(summary["complete"], 3)
                 self.assertEqual(summary["failed"], 0)
                 self.assertEqual(
-                    json.loads((output / "b" / "status.json").read_text())["state"],
+                    json.loads((process_root / "b" / "status.json").read_text())["state"],
                     "complete",
                 )
 
@@ -162,10 +180,11 @@ class MakeTests(unittest.TestCase):
                 extract_workers=0,
             )
             during = {}
+            process_root = output.with_name(output.name + ".process")
 
             def export(job):
                 during[job.name] = json.loads(
-                    (output / "batch-status.json").read_text()
+                    (process_root / "batch-status.json").read_text()
                 )
                 job.output.mkdir(parents=True, exist_ok=True)
                 for language in ("en", "zh"):
@@ -198,12 +217,12 @@ class MakeTests(unittest.TestCase):
             self.assertIn("finished", done)
             self.assertIn("seconds", done)
 
-            summary = json.loads((output / "batch-status.json").read_text())
+            summary = json.loads((process_root / "batch-status.json").read_text())
             self.assertEqual(
                 (summary["complete"], summary["running"], summary["pending"]),
                 (2, 0, 0),
             )
-            status = json.loads((output / "a" / "status.json").read_text())
+            status = json.loads((process_root / "a" / "status.json").read_text())
             self.assertEqual(status["state"], "complete")
             self.assertEqual(status["cues"], 1)
             self.assertIn("finished", status)
@@ -233,14 +252,15 @@ class MakeTests(unittest.TestCase):
                 extract_workers=0,
             )
             seen = {}
+            process_root = output.with_name(output.name + ".process")
 
             def export(job):
                 job.emit("Translation en→zh: 120/480 cues")
                 seen["status"] = json.loads(
-                    (job.output / "status.json").read_text()
+                    (job.process / "status.json").read_text()
                 )
                 seen["batch"] = json.loads(
-                    (output / "batch-status.json").read_text()
+                    (process_root / "batch-status.json").read_text()
                 )
                 job.output.mkdir(parents=True, exist_ok=True)
                 for language in ("en", "zh"):
@@ -259,7 +279,7 @@ class MakeTests(unittest.TestCase):
             self.assertEqual(running[0]["stage"], "translate")
             self.assertEqual(running[0]["value"], 120)
             self.assertEqual(
-                json.loads((output / "a" / "status.json").read_text())["state"],
+                json.loads((process_root / "a" / "status.json").read_text())["state"],
                 "complete",
             )
 
@@ -287,13 +307,16 @@ class MakeTests(unittest.TestCase):
                 extract_workers=0,
             )
 
+            process_root = output.with_name(output.name + ".process")
+
             def export(job):
                 job.output.mkdir(parents=True, exist_ok=True)
                 for language in ("en", "zh"):
                     (job.output / f"{job.name}.{language}.srt").write_text(
                         render([Cue(500, 1800, "Hello.")], "srt")
                     )
-                (job.output / f"{job.name}.qa.json").write_text(
+                job.process.mkdir(parents=True, exist_ok=True)
+                (job.process / f"{job.name}.qa.json").write_text(
                     json.dumps(
                         {
                             "cues_per_track": 1,
@@ -308,7 +331,7 @@ class MakeTests(unittest.TestCase):
 
             with patch("subtitle_cli.cli.export_tracks", side_effect=export):
                 process(args)
-            report = (output / "batch-report.md").read_text()
+            report = (process_root / "batch-report.md").read_text()
             self.assertIn("| # | Job | State |", report)
             self.assertIn("| 1 | a | complete |", report)
             self.assertIn("Review these cues", report)
@@ -356,7 +379,7 @@ class MakeTests(unittest.TestCase):
                 return target
 
             def export(job):
-                state = job.output / ".state"
+                state = job.process / ".state"
                 self.assertTrue((state / "audio" / f"{job.name}.wav").is_file())
                 job.output.mkdir(parents=True, exist_ok=True)
                 for language in ("en", "zh"):
@@ -384,14 +407,14 @@ class MakeTests(unittest.TestCase):
             self.assertEqual(sorted(extracted), ["a", "b"])
 
 
-    def test_folder_delivery_groups_video_with_subtitles_and_keeps_metadata(self):
+    def test_folder_groups_video_with_subtitles_and_keeps_metadata_apart(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary) / "input"
             folder.mkdir()
             video = folder / "a.mp4"
             video.write_bytes(b"video-bytes")
-            output = Path(temporary) / "project"
-            delivery = Path(temporary) / "library"
+            output = Path(temporary) / "library"
+            process_root = output.with_name(output.name + ".process")
             args = SimpleNamespace(
                 input=folder,
                 output=output,
@@ -406,7 +429,6 @@ class MakeTests(unittest.TestCase):
                 aligner="unused",
                 audio_track=0,
                 extract_workers=0,
-                deliver=delivery,
                 video_mode="link",
             )
 
@@ -420,15 +442,24 @@ class MakeTests(unittest.TestCase):
             with patch("subtitle_cli.cli.export_tracks", side_effect=export):
                 process(args)
 
-            delivered = delivery / "a.mp4"
+            delivered = output / "a.mp4"
             self.assertTrue(delivered.is_file())
             self.assertTrue(os.path.samefile(video, delivered))
-            self.assertTrue((delivery / "a.en.srt").is_file())
-            self.assertTrue((delivery / "a.zh.srt").is_file())
-            self.assertTrue((output / "a" / "a.source.json").is_file())
-            self.assertTrue((output / "delivery.json").is_file())
+            self.assertTrue((output / "a.en.srt").is_file())
+            self.assertTrue((output / "a.zh.srt").is_file())
+            self.assertEqual(
+                sorted(path.name for path in output.iterdir()),
+                ["a.en.srt", "a.mp4", "a.zh.srt"],
+            )
+            self.assertTrue((process_root / "a" / "a.source.json").is_file())
+            self.assertTrue((process_root / "a" / "status.json").is_file())
+            self.assertTrue((process_root / "batch-status.json").is_file())
+            self.assertTrue((process_root / "batch-report.md").is_file())
+            summary = json.loads((process_root / "batch-status.json").read_text())
+            self.assertEqual(summary["jobs"][0]["video"], "linked")
+            self.assertEqual(summary["output"], str(output.resolve()))
 
-    def test_deliver_options_require_each_other(self):
+    def test_make_rejects_overlapping_folders_and_video_move(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary) / "input"
             folder.mkdir()
@@ -436,7 +467,7 @@ class MakeTests(unittest.TestCase):
             video.write_bytes(b"video")
             base = dict(
                 input=folder,
-                output=Path(temporary) / "project",
+                output=Path(temporary) / "library",
                 source="auto",
                 format=["srt"],
                 also=[],
@@ -450,29 +481,119 @@ class MakeTests(unittest.TestCase):
                 extract_workers=0,
             )
             with self.assertRaises(SubtitleError) as result:
-                process(
-                    SimpleNamespace(
-                        **base, deliver=None, video_mode="copy"
-                    )
-                )
-            self.assertIn("--video-mode requires --deliver", str(result.exception))
+                process(SimpleNamespace(**base, video_mode="move"))
+            self.assertIn("deliver --video-mode move", str(result.exception))
             with self.assertRaises(SubtitleError) as result:
                 process(
                     SimpleNamespace(
-                        **base,
-                        deliver=Path(temporary) / "library",
-                        video_mode="move",
-                    )
-                )
-            self.assertIn("does not move source videos", str(result.exception))
-            with self.assertRaises(SubtitleError):
-                process(
-                    SimpleNamespace(
-                        **base,
-                        deliver=base["output"] / "library",
+                        **{**base, "output": folder / "in-place"},
                         video_mode="link",
                     )
                 )
+            self.assertIn("Output folder must be outside the input folder", str(result.exception))
+            with self.assertRaises(SubtitleError) as result:
+                process(
+                    SimpleNamespace(
+                        **{
+                            **base,
+                            "process": Path(temporary) / "library" / "state",
+                        }
+                    )
+                )
+            self.assertIn("Process folder must be outside the output folder", str(result.exception))
+            with self.assertRaises(SubtitleError) as result:
+                process(
+                    SimpleNamespace(
+                        **{
+                            **base,
+                            "process": folder / "state",
+                        }
+                    )
+                )
+            self.assertIn("Process folder must be outside the input folder", str(result.exception))
+
+    def test_legacy_project_is_upgraded_in_place_and_resumed_without_reprocessing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            videos = base / "videos"
+            videos.mkdir()
+            video = videos / "lesson.mp4"
+            video.write_bytes(b"video-bytes")
+            project = base / "videos.subtitles"
+            title = project / "lesson"
+            title.mkdir(parents=True)
+            text = render([Cue(500, 1800, "Hello.")], "srt")
+            for language in ("en", "zh"):
+                (title / f"lesson.{language}.srt").write_text(text, encoding="utf-8")
+            (title / "lesson.qa.json").write_text(json.dumps({"tracks": {}}))
+            stat = video.stat()
+            (title / "lesson.source.json").write_text(
+                json.dumps(
+                    [
+                        str(video.resolve()),
+                        stat.st_size,
+                        stat.st_mtime_ns,
+                        "auto",
+                        ["srt"],
+                        [],
+                        "",
+                        "unused",
+                        "unused",
+                        0,
+                    ]
+                )
+            )
+            (title / "status.json").write_text(json.dumps({"state": "complete"}))
+            (title / ".state").mkdir()
+            (title / ".state" / "cache.json").write_text("{}")
+            (project / "batch-status.json").write_text(
+                json.dumps(
+                    {
+                        "jobs": [
+                            {"name": "lesson", "output": str(title), "input": str(video)}
+                        ]
+                    }
+                )
+            )
+            (project / "batch-report.md").write_text("# old report\n")
+            process_root = base / "videos.subtitles.process"
+            args = SimpleNamespace(
+                input=videos,
+                output=project,
+                source="auto",
+                format=["srt"],
+                also=[],
+                config=None,
+                context="",
+                offline=True,
+                force=False,
+                asr_model="unused",
+                aligner="unused",
+                audio_track=0,
+                extract_workers=0,
+            )
+            with patch(
+                "subtitle_cli.cli.export_tracks",
+                side_effect=AssertionError("completed legacy job should not run again"),
+            ):
+                process(args)
+            self.assertTrue((project / "lesson.en.srt").is_file())
+            self.assertTrue((project / "lesson.zh.srt").is_file())
+            self.assertTrue(os.path.samefile(video, project / "lesson.mp4"))
+            self.assertFalse((project / "lesson").exists())
+            self.assertTrue((process_root / "lesson" / "lesson.qa.json").is_file())
+            self.assertTrue((process_root / "lesson" / "lesson.source.json").is_file())
+            self.assertTrue((process_root / "lesson" / "status.json").is_file())
+            self.assertTrue((process_root / "lesson" / ".state" / "cache.json").is_file())
+            self.assertTrue((process_root / "batch-status.json").is_file())
+            self.assertTrue((process_root / "batch-report.md").is_file())
+            self.assertFalse(
+                any(
+                    path.suffix == ".json"
+                    for path in project.rglob("*")
+                    if path.is_file()
+                )
+            )
 
 
 if __name__ == "__main__":

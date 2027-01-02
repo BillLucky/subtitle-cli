@@ -57,11 +57,11 @@ subtitle make video.mp4 --source en --config /path/to/config.toml
 
 Folder inputs are scanned recursively and planned as one batch. A bounded prefetch pool extracts 16 kHz mono audio for upcoming media files in parallel (`--extract-workers N`, default `max(2, min(4, CPU count // 4))`, `0` disables). Recognition and translation still run one file at a time in a single heavy lane, because both use the GPU/Metal and a local translation server shares that GPU. This overlaps CPU/disk audio extraction with GPU work without oversubscribing the machine, and prefetched audio is deleted once its transcript completes.
 
-For a single file, output defaults to a sibling `<input-stem>.subtitles` directory. For a folder, output defaults to a sibling `<folder-name>.subtitles` directory, preserving relative subfolders. Use `-o DIR` to choose an output root. Each output includes independent `.en.srt` and `.zh.srt`, a QA report, and a `.source.json` stamp. Rerunning with the same input and output skips a pair only when its source path, size, modification time, processing options, requested formats, and matching timecodes still agree. Use `--force` to regenerate it after changing the translation service or reviewing a result. Cache state remains in each output directory.
+By default the output is a clean playback folder plus a separate process folder. A single file writes its delivery folder to a sibling `<input-stem>.subtitles` directory and a folder writes `<folder-name>.subtitles`, preserving relative subfolders; process files go to `<delivery-name>.process` next to it. In the delivery folder the media sits together with same-stem language tracks (for example `interview.mp4`, `interview.en.srt`, `interview.zh.srt`), so players load both tracks automatically. Videos are hard-linked by default (originals untouched, no extra disk space); `--video-mode copy` duplicates them and `--video-mode none` keeps subtitles only. The process folder holds `.qa.json`, `.source.json`, `status.json`, and `.state/` caches. `-o DIR` changes the delivery folder and `--process DIR` changes the process folder; both must be outside the input folder. Rerunning with the same input and output skips a pair only when its source path, size, modification time, processing options, requested formats, and matching timecodes still agree. Use `--force` to regenerate it after changing the translation service or reviewing a result.
 
-If a job fails, the batch records the error in `<job>/status.json`, continues with the remaining files, and exits with status `1` after the summary. Rerunning the same command skips completed pairs and retries failed or interrupted ones from their cached ASR chunks and translation batches. `<output>/batch-status.json` lists every job state, timestamps, duration, cue count, and failure messages; it is rewritten atomically after every job transition so progress stays visible while the batch runs. While a job runs, its `status.json` and the matching batch entry also carry `stage` (`extract`, `asr`, `segment`, `translate`) plus `value`, `total`, and `unit` for the current step. Log lines are prefixed with local `[HH:MM:SS]` time, `SIGTERM` records `interrupted`, and each finished job logs `[i/N] Complete: <file> (547 cues, 16m48s)`. Folder runs also write `<output>/batch-report.md` with a review table. See [Operating long batches](operations.md) for monitoring snippets and tuning guidance.
+If a job fails, the batch records the error in the job's `status.json` inside the process folder, continues with the remaining files, and exits with status `1` after the summary. Rerunning the same command skips completed pairs and retries failed or interrupted ones from their cached ASR chunks and translation batches. `<process>/batch-status.json` lists every job state, timestamps, duration, cue count, and failure messages; it is rewritten atomically after every job transition so progress stays visible while the batch runs. While a job runs, its `status.json` and the matching batch entry also carry `stage` (`extract`, `asr`, `segment`, `translate`) plus `value`, `total`, and `unit` for the current step. Log lines are prefixed with local `[HH:MM:SS]` time, `SIGTERM` records `interrupted`, and each finished job logs `[i/N] Complete: <file> (547 cues, 16m48s)`. Folder runs also write `<process>/batch-report.md` with a review table. See [Operating long batches](operations.md) for monitoring snippets and tuning guidance.
 
-`make` supports `--source`, `--config`, `--context`, `--offline`, `--also`, `--format`, `--asr-model`, `--aligner`, `--audio-track`, `--extract-workers`, `--deliver`, and `--video-mode`; SRT must be included in `--format`. Folder output must be outside the input folder. `--offline` only restricts ASR model downloads; translation still calls the configured endpoint. `--deliver DIR` builds a clean playback folder after the batch finishes and only links, copies, or skips source videos; it never moves them. To relocate source videos, wait until the batch is verified and run `subtitle deliver --video-mode move` separately. The lower-level `run` and `translate` commands remain available for precise control.
+`make` supports `--source`, `--config`, `--context`, `--offline`, `--also`, `--format`, `--asr-model`, `--aligner`, `--audio-track`, `--extract-workers`, `--video-mode`, and `--process`; SRT must be included in `--format`. Delivery and process folders must be outside the input folder. `--offline` only restricts ASR model downloads; translation still calls the configured endpoint. `--video-mode` accepts only `link` (default), `copy`, or `none` and never moves source videos; to relocate originals, run `subtitle deliver --video-mode move` after verifying the batch. Workspaces from 0.7 and earlier (`.subtitles` folders with per-title subtitle and JSON files) are upgraded automatically into a delivery folder plus a process folder. The lower-level `run` and `translate` commands remain available for precise control.
 
 ## Choose a workflow
 
@@ -256,7 +256,8 @@ subtitle run INPUT [shared options] [recognition options]
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-o DIR`, `--output DIR` | `<name>.subtitles` in the current directory | Output directory and resumable state |
+| `-o DIR`, `--output DIR` | `<name>.subtitles` in the current directory | Delivery folder: subtitles plus the linked video |
+| `--process DIR` | `<output>.process` | Process folder: QA JSON, status and caches |
 | `--name STEM` | Input filename stem | Output filename stem; cannot contain a directory path |
 | `--format LIST` | `srt` | Comma-separated lowercase `srt,vtt,txt`; repeated entries are deduplicated |
 | `--also CODE` | None | Add a language; repeat for multiple extra tracks |
@@ -295,19 +296,19 @@ subtitle make INPUT [--source CODE] [--config PATH] [--context TEXT]
                     [--format LIST] [--also CODE] [--offline] [--force]
                     [--asr-model ID_OR_DIR] [--aligner ID_OR_DIR]
                     [--audio-track N] [--extract-workers N]
-                    [--deliver DIR] [--video-mode link|copy|none]
+                    [--video-mode link|copy|none] [--process DIR]
 ```
 
-`make` is also available as the shorthand `subtitle INPUT`. It plans one file or a recursively discovered folder, routes each item to `translate` when a usable subtitle exists or `run` for media, and processes jobs in path order. Shared options match `run` and `translate`; `--force` ignores completed pairs, and `--extract-workers` sets the size of the parallel audio prefetch pool (`0`-`8`; `0` disables prefetch, default depends on the CPU count). Only one ASR/translation job runs at a time; extraction of the next few media files runs ahead of it in low-priority FFmpeg workers. `--deliver DIR` assembles a delivery folder for completed jobs after the batch ends (subtitles copied, project kept); `--video-mode` defaults to `link` and accepts `copy` or `none`, but not `move`, so a failed batch never leaves source videos moved away. `--video-mode` requires `--deliver`.
+`make` is also available as the shorthand `subtitle INPUT`. It plans one file or a recursively discovered folder, routes each item to `translate` when a usable subtitle exists or `run` for media, and processes jobs in path order. Shared options match `run` and `translate`; `--force` ignores completed pairs, and `--extract-workers` sets the size of the parallel audio prefetch pool (`0`-`8`; `0` disables prefetch, default depends on the CPU count). Only one ASR/translation job runs at a time; extraction of the next few media files runs ahead of it in low-priority FFmpeg workers. Results go straight into a clean delivery folder (hard-linked video plus same-stem subtitles) while QA, status, and caches go to `<delivery-name>.process` next to it. `--video-mode` defaults to `link` and accepts `copy` or `none`; `move` is not supported so a failed batch never leaves source videos relocated.
 
 ### `deliver`
 
 ```text
-subtitle deliver PROJECT [-o DIR] [--meta DIR] [--relocate]
+subtitle deliver PROJECT [-o DIR] [--process DIR] [--relocate]
                          [--video-mode link|copy|move|none]
 ```
 
-`PROJECT` is an output folder produced by `make`, `run`, or `translate`. `deliver` arranges finished material the way players and media servers expect: the video and its language-tagged subtitles share one folder and one filename stem, for example `Lesson One.mp4`, `Lesson One.en.srt`, and `Lesson One.zh.srt`. VLC, IINA, mpv, Plex, and Jellyfin pick these up automatically and offer both tracks. `-o/--output` sets the delivery folder; without it, a sibling `<name>.delivery` folder is used (the `.subtitles` suffix is dropped).
+`PROJECT` is a project folder from an older version (0.7 and earlier) that stores subtitles and JSON in per-title folders. New `make`/`run`/`translate` runs already produce a clean delivery folder, so `deliver` is normally unnecessary; use it to organize old projects, rebuild a delivery folder, or move source videos into the delivery folder. It puts each video and its language-tagged subtitles under one stem in one folder (`Lesson One.mp4`, `Lesson One.en.srt`, `Lesson One.zh.srt`), which VLC, IINA, mpv, Plex, and Jellyfin load automatically and offer as two tracks. `-o/--output` sets the delivery folder; without it, a sibling `<name>.delivery` folder is used (the `.subtitles` suffix is dropped). `--process DIR` is the current name for the process folder (`--meta` remains an alias).
 
 `--video-mode` controls how source videos enter the delivery folder:
 
@@ -318,21 +319,20 @@ subtitle deliver PROJECT [-o DIR] [--meta DIR] [--relocate]
 | `move` | Move the source video into the delivery folder; refuses to overwrite a different existing file |
 | `none` | Place no video; deliver subtitles only |
 
-By default the project folder is not modified: subtitles are copied to the delivery folder, project subtitles and JSON files stay where they are, and the actions are recorded in `delivery.json` at the project root. With `--relocate`, subtitles move out of the project and emptied folders are removed. With `--meta DIR` as well, every title's `*.qa.json`, `*.source.json`, `status.json`, and `.state/`, plus the project-level `batch-status.json`, `batch-report.md`, logs, and `delivery.json`, move into the process folder, and the emptied project folder is removed. `--meta` requires `--relocate` and must not overlap the project or delivery folder.
+By default the project folder is not modified: subtitles are copied to the delivery folder, project subtitles and JSON files stay where they are, and the actions are recorded in `delivery.json` at the project root. With `--relocate`, subtitles move out of the project and emptied folders are removed. With `--process DIR` as well, every title's `*.qa.json`, `*.source.json`, `status.json`, and `.state/`, plus the project-level `batch-status.json`, `batch-report.md`, logs, and `delivery.json`, move into the process folder, and the emptied project folder is removed. `--process` requires `--relocate` and must not overlap the project or delivery folder.
 
-Video sources are read from the first entry of `<name>.source.json` (a media path), falling back to the task's `input` in `batch-status.json`. Nested input folders are preserved as matching subfolders in the delivery folder. Colliding destination paths, a delivery folder inside the project, or a `--meta` folder overlapping the project or delivery folder are rejected. If a source video is missing, its subtitles are still delivered but the title is counted as failed, the command exits `1`, and `delivery.json` lists the problem under `failures`. Repeated runs are idempotent: existing hard links, copied videos, and moved videos are detected and kept.
+Video sources are read from the first entry of `<name>.source.json` (a media path), falling back to the task's `input` in `batch-status.json`. Nested input folders are preserved as matching subfolders in the delivery folder. Colliding destination paths, a delivery folder inside the project, or a `--process` folder overlapping the project or delivery folder are rejected. A folder that already contains only videos and subtitles reports `Nothing to deliver`. If a source video is missing, its subtitles are still delivered but the title is counted as failed, the command exits `1`, and `delivery.json` lists the problem under `failures`. Repeated runs are idempotent: existing hard links, copied videos, and moved videos are detected and kept.
 
 ```sh
-# Build the delivery folder without touching the processing project
-subtitle deliver "videos.subtitles" -o "videos.delivery"
+# Turn an old project into a delivery folder and a process folder (source videos stay put)
+subtitle deliver "old.subtitles" -o "library" --process "library.process" --relocate
 
-# Split into two folders: deliverables (hard-linked videos + subtitles) and process information
-subtitle deliver "videos.subtitles" -o "videos.delivery" \
-  --meta "videos.process" --relocate
+# Move original videos into the delivery folder and remove emptied project/source folders
+subtitle deliver "old.subtitles" -o "library" --process "library.process" \
+  --video-mode move --relocate
 
-# Also move source videos into the delivery folder and remove emptied project/source folders
-subtitle deliver "videos.subtitles" -o "videos.delivery" \
-  --meta "videos.process" --video-mode move --relocate
+# Build a delivery folder only, without touching the old project
+subtitle deliver "old.subtitles" -o "library"
 ```
 
 ### `convert`
@@ -436,16 +436,17 @@ Inside Studio, edit the two tracks on a shared timeline, split or preview a merg
 
 ## Output files and resumption
 
-With `--name interview --format srt,vtt -o output/interview`, an English recording creates:
+With `--name interview --format srt,vtt -o output/interview`, an English recording creates a delivery folder and a process folder:
 
 ```text
-output/interview/
+output/interview/                 # delivery folder: media + subtitles only, ready to play
+  interview.mp4                   # hard link to the source video (translate has no video)
   interview.en.srt
   interview.zh.srt
   interview.en.vtt
   interview.zh.vtt
+output/interview.process/         # process folder: JSON, status and caches
   interview.qa.json
-  status.json
   .state/
     lock
     audio/<key>.wav
@@ -454,7 +455,7 @@ output/interview/
     translations/<batch>.json
 ```
 
-For folder runs, the output root also contains `batch-status.json` with live counts (`complete`, `failed`, `running`, `pending`, `interrupted`), per-job entries (`state`, `started`, `finished`, `seconds`, `cues`, `stage`, `value`, `total`, `unit`, and `error` when failed), and failure messages, plus `batch-report.md` (Markdown review table). `status.json` in each job folder holds the matching per-job fields (`state`, `started`, `finished`, `seconds`, `cues`, `stage`, `value`, `total`, `unit`, `error`). `audio/<key>.wav` is temporary prefetched audio, reused during extraction and ASR and removed after the transcript completes; it is kept after an interruption so a rerun does not extract again.
+`make` jobs also write `status.json` in the process folder. Folder runs place `batch-status.json` in the process root, with live counts (`complete`, `failed`, `running`, `pending`, `interrupted`), per-job entries (`state`, `started`, `finished`, `seconds`, `cues`, `video`, `stage`, `value`, `total`, `unit`, `error` when failed, plus `output` delivery and `process` folder paths), and failure messages; next to it is `batch-report.md` (Markdown review table). Each title's QA report, source stamp, `status.json`, and `.state/` live under `<process>/<relative-path>/<name>/`. `audio/<key>.wav` is temporary prefetched audio, reused during extraction and ASR and removed after the transcript completes; it is kept after an interruption so a rerun does not extract again.
 
 The state layout is an implementation detail; keep the whole directory for resumption. Existing-subtitle jobs use translation state without an ASR transcript. A Spanish source also creates `interview.es.srt` and `.vtt`; each `--also` language adds files in every requested format. Plain text uses the same `<name>.<language>.txt` convention.
 
@@ -468,7 +469,9 @@ Changing `--format` can reuse recognition. Changing `--replace` keeps the raw re
 
 Existing output files of the same name are replaced on a successful rerun without a confirmation prompt. Use a new directory or `--name` to keep a previous revision. Each file is written atomically; the complete group is not a single filesystem transaction. Generated subtitle paths are printed to stdout; progress and diagnostics go to stderr.
 
-To place videos and subtitles together for playback, use `deliver`: delivered names follow the player and media-server convention (`<stem>.<language>.<format>`, such as `interview.en.srt` and `interview.zh.srt`), so `interview.mp4` in the same folder loads them automatically. Every run writes `delivery.json` to the project root (or the process folder with `--meta`), recording each title's video source, how the video was handled (`linked`, `symlinked`, `copied`, `moved`, `in place`, `not placed`, and so on), delivered subtitle files, failures, and whether the project folder was removed.
+`make`/`run`/`translate` already deliver to a playback folder by default, using the player and media-server convention (`<stem>.<language>.<format>`, such as `interview.en.srt` and `interview.zh.srt`), so `interview.mp4` in the same folder loads both tracks automatically; `--process` moves JSON, status, and caches elsewhere, and `--video-mode none` delivers subtitles only.
+
+`deliver` (for old projects and moving source videos) writes `delivery.json` to the project root (or the process folder with `--process`), recording each title's video source, how the video was handled (`linked`, `symlinked`, `copied`, `moved`, `in place`, `not placed`, and so on), delivered subtitle files, failures, and whether the project folder was removed.
 
 ## Embedded subtitles
 
@@ -514,9 +517,11 @@ Stopping Studio with Ctrl+C is a normal server shutdown. Keep return codes when 
 | “Could not detect the spoken language” | The model returned text without a usable language tag on every chunk (common with music-only or heavily mixed audio). Rerun with an explicit `--source`; single chunks missing the tag are now retried automatically once a later chunk reveals the language |
 | Audio stream selection fails | Inspect with `ffprobe`; use a valid zero-based `--audio-track` |
 | “Another run is writing” | Let the existing job finish or use a different output directory; do not delete its lock during a run |
-| Some folder jobs failed | Inspect `<output>/batch-status.json` and each failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cached transcripts and translation batches |
+| Some folder jobs failed | Inspect `<process>/batch-status.json` and each failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cached transcripts and translation batches |
+| The delivery folder has no video | Default `link` falls back to a symbolic link when hard links are unavailable; if the source video was deleted the job reports `video source not found` — restore it or use `--video-mode copy` |
 | `deliver` reports `video source not found` | The source video was moved or deleted; restore it and rerun, or pass `--video-mode none` to deliver subtitles only |
 | `deliver` reports `Delivery path collision` | Two titles map to the same delivery path; adjust `--name` or deliver in separate batches |
+| `deliver` reports `Nothing to deliver` | The folder is already a clean delivery folder with only videos and subtitles; it needs no further organization |
 | “Time ranges differ” or overlap validation fails | Correct the source timing or pair the matching files before continuing |
 | Long subtitles pass `check` | Read the warning counts and review flagged cues; use Studio's profile checks before delivery |
 | Browser video is blank | Create a browser-compatible preview and load it with `--media` |

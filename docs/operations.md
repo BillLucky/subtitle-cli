@@ -19,12 +19,16 @@ caffeinate -i nice -n 10 subtitle "/path/to/videos" \
 ```
 
 `subtitle INPUT` is the same as `subtitle make INPUT`; both accept folders and single
-files. An absolute output path can be supplied with `-o`; otherwise the batch writes to
-`<input folder stem>.subtitles` beside the input.
+files. The results go to `<input folder stem>.subtitles` beside the input — the delivery
+folder with a hard-linked video and same-stem English/Chinese subtitles — while JSON,
+status and caches go to `<input folder stem>.subtitles.process` next to it. `-o` and
+`--process` override the delivery and process folders respectively. Every
+`batch-status.json`, `status.json`, `batch-report.md` and `.state/` below lives in the
+process folder.
 
 Before leaving it alone:
 
-1. The log starts with `Batch plan: N jobs, C complete, P to process` and `Output: <root>`.
+1. The log starts with `Batch plan: N jobs, C complete, P to process`, `Output: <delivery>` and `Process: <process>`.
 2. `batch-status.json` exists and is valid JSON as soon as the first job starts.
 3. A 60-second preview (`subtitle run ... --duration 60`) has already confirmed the
    endpoint, model and translation style on that material.
@@ -38,7 +42,7 @@ tail -n 20 /path/to/batch.log
 
 python3 - <<'EOF'
 import json
-s = json.load(open("/path/to/output/batch-status.json"))
+s = json.load(open("/path/to/output.process/batch-status.json"))
 print(s["updated"], f'{s["complete"]}/{s["total"]} complete',
       s["failed"], "failed", s["running"], "running", s["pending"], "pending")
 for job in s["jobs"]:
@@ -46,7 +50,7 @@ for job in s["jobs"]:
         print(job["index"], job["state"], job["name"], job.get("error", ""))
 EOF
 
-cat "/path/to/output/<job name>/status.json"
+cat "/path/to/output.process/<job name>/status.json"
 ```
 
 - `batch-status.json` is rewritten atomically after every state change: plan created,
@@ -55,7 +59,7 @@ cat "/path/to/output/<job name>/status.json"
 - Each job entry carries `state`, `started`, `finished`, `seconds` and `cues` when known,
   plus `stage`/`value`/`total`/`unit` while running, and `error` for failed or interrupted
   jobs. `status.json` inside the job folder holds the same fields for that job alone.
-- `<output>/batch-report.md` is written at the end (and on interrupt): one row per job
+- `<process>/batch-report.md` is written at the end (and on interrupt): one row per job
   with duration, cue count, `fast`/`brief` counts per track, untranslated cues, and errors.
 - Every log line starts with local `[HH:MM:SS]` time, and each finished job adds
   `[i/N] Complete: <file> (547 cues, 16m48s)`.
@@ -87,9 +91,9 @@ Guidance from the field run:
 
 | File | Written when | Used for |
 | --- | --- | --- |
-| `<output>/batch-status.json` | After plan and every job transition | Live roll-up, failure list, exit-status context |
-| `<output>/<job>/status.json` | When a job starts, finishes, fails, or is interrupted | Deciding what to retry on the next run |
-| `<output>/<job>/<name>.qa.json` | End of a successful job | Editorial review of layout, speed and duration warnings |
+| `<process>/batch-status.json` | After plan and every job transition | Live roll-up, failure list, exit-status context |
+| `<process>/<job>/status.json` | When a job starts, finishes, fails, or is interrupted | Deciding what to retry on the next run |
+| `<process>/<job>/<name>.qa.json` | End of a successful job | Editorial review of layout, speed and duration warnings |
 
 Resume rules (same command, same output directory):
 
@@ -192,7 +196,7 @@ first job (model load) and for dense speech (more cues to translate).
 ## Pre-flight checklist for unattended batches
 
 - [ ] A 60-second preview succeeded against the intended endpoint and config.
-- [ ] `batch-status.json` appears under the chosen output root.
+- [ ] `batch-status.json` appears in the chosen output process folder.
 - [ ] Free disk space covers output subtitles plus `.state` caches; output stays
       outside the input folder.
 - [ ] Machine is kept awake and the log is redirected to a file.

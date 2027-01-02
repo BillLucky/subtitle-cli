@@ -338,21 +338,132 @@ def _place_video(
 
 
 def _move_entry(source: Path, destination: Path) -> None:
+    if source.is_dir() and not source.is_symlink():
+        if destination.exists() and not destination.is_dir():
+            destination.unlink()
+        destination.mkdir(parents=True, exist_ok=True)
+        for child in sorted(source.iterdir()):
+            _move_entry(child, destination / child.name)
+        source.rmdir()
+        return
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_dir() and not destination.is_symlink():
+        raise SubtitleError(f"Metadata destination is a folder: {destination}")
     if destination.exists() or destination.is_symlink():
-        if destination.is_dir() and not destination.is_symlink():
-            raise SubtitleError(f"Metadata destination already exists: {destination}")
         destination.unlink()
     shutil.move(str(source), str(destination))
 
 
+def place_video(source: Path, destination: Path, mode: str = "link") -> str:
+    """Place one source video next to its subtitles without touching the project layout."""
+    if mode == "none":
+        return "not placed"
+    if mode not in VIDEO_MODES:
+        raise SubtitleError("Video mode must be one of: " + ", ".join(VIDEO_MODES))
+    source = Path(source).resolve()
+    destination = Path(destination)
+    return _place_video(source, str(source), destination, mode)
+
+
+def _deliverable_name(name: str) -> bool:
+    return parse_subtitle_name(name) is not None or Path(name).suffix.lower() in MEDIA
+
+
+def is_legacy_layout(root: Path) -> bool:
+    """Return True when *root* still contains JSON/state files from the old workspace layout."""
+    if not root.is_dir():
+        return False
+    for path in root.rglob("*"):
+        if path.name == ".state" and path.is_dir():
+            return True
+        if path.is_file() and (
+            path.name.endswith((".qa.json", ".source.json"))
+            or path.name in {"batch-status.json", "status.json"}
+        ):
+            return True
+    return False
+
+
+def migrate_legacy(
+    root: Path,
+    process_root: Path,
+    *,
+    batch: bool,
+    video_mode: str = "link",
+    progress=print,
+) -> bool:
+    """Upgrade a pre-0.8 workspace in place to a clean delivery folder plus process folder."""
+    if not is_legacy_layout(root):
+        return False
+    progress(f"Upgrading older project layout: {root}")
+    titles = discover(root)
+    process_root.mkdir(parents=True, exist_ok=True)
+    for title in titles:
+        relative = title.directory.relative_to(root)
+        delivery_dir = root / relative.parent
+        for subtitle in title.subtitles:
+            _move_file(
+                subtitle.path,
+                delivery_dir / f"{title.base}.{subtitle.language}.{subtitle.fmt}",
+            )
+        metadata_dir = process_root / relative if batch else process_root
+        if title.directory != root:
+            for entry in sorted(title.directory.iterdir()):
+                _move_entry(entry, metadata_dir / entry.name)
+            try:
+                title.directory.rmdir()
+            except OSError:
+                pass
+        else:
+            for entry in sorted(title.directory.iterdir()):
+                if _deliverable_name(entry.name):
+                    continue
+                _move_entry(entry, metadata_dir / entry.name)
+        if title.recorded is not None and video_mode != "none":
+            destination = delivery_dir / Path(title.recorded).name
+            try:
+                _place_video(title.source, title.recorded, destination, video_mode)
+            except (OSError, SubtitleError) as error:
+                progress(f"Upgrade note: {title.base}: video: {error}")
+
+    for directory in sorted(
+        (item for item in root.rglob("*") if item.is_dir()),
+        key=lambda item: len(item.parts),
+        reverse=True,
+    ):
+        if any(part.startswith(".") for part in directory.relative_to(root).parts):
+            _move_entry(directory, process_root / directory.relative_to(root))
+            continue
+        entries = list(directory.iterdir())
+        if not entries:
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
+            continue
+        if not any(
+            (path.is_file() or path.is_symlink()) and _deliverable_name(path.name)
+            for path in directory.rglob("*")
+        ):
+            _move_entry(directory, process_root / directory.relative_to(root))
+
+    for entry in sorted(root.iterdir()):
+        if _deliverable_name(entry.name):
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            continue
+        _move_entry(entry, process_root / entry.name)
+    progress(f"Upgraded: delivery {root}, process {process_root}")
+    return True
+
+
 def _move_metadata(
     root: Path,
-    meta: Path,
+    process: Path,
     directories: list[Path],
     keep: list[Path],
 ) -> None:
-    meta.mkdir(parents=True, exist_ok=True)
+    process.mkdir(parents=True, exist_ok=True)
     for directory in sorted(
         set(directories), key=lambda item: len(item.parts), reverse=True
     ):
@@ -360,7 +471,7 @@ def _move_metadata(
             continue
         relative = directory.relative_to(root)
         for entry in sorted(directory.iterdir()):
-            _move_entry(entry, meta / relative / entry.name)
+            _move_entry(entry, process / relative / entry.name)
         try:
             directory.rmdir()
         except OSError:
@@ -379,7 +490,7 @@ def _move_metadata(
     for entry in sorted(root.iterdir()):
         if any(entry == held or entry in held.parents for held in keep):
             continue
-        _move_entry(entry, meta / entry.name)
+        _move_entry(entry, process / entry.name)
     try:
         root.rmdir()
     except OSError:
@@ -390,7 +501,7 @@ def deliver_project(
     project: Path,
     output: Path | None = None,
     *,
-    meta: Path | None = None,
+    process: Path | None = None,
     video_mode: str = "link",
     relocate: bool = False,
     progress=print,
@@ -399,12 +510,17 @@ def deliver_project(
     root = Path(project).expanduser().resolve()
     if not root.is_dir():
         raise SubtitleError(f"Project folder does not exist: {root}")
+    if not is_legacy_layout(root):
+        raise SubtitleError(
+            f"Nothing to deliver in {root}: no QA/state project files found "
+            "(folders produced by this version are already ready to play)"
+        )
     if video_mode not in VIDEO_MODES:
         raise SubtitleError(
             "Video mode must be one of: " + ", ".join(VIDEO_MODES)
         )
-    if meta is not None and not relocate:
-        raise SubtitleError("--meta requires --relocate")
+    if process is not None and not relocate:
+        raise SubtitleError("--process requires --relocate")
     output = (
         Path(output).expanduser().resolve()
         if output is not None
@@ -412,13 +528,13 @@ def deliver_project(
     )
     if overlaps(root, output):
         raise SubtitleError("Delivery folder must be outside the project folder")
-    meta_path = None
-    if meta is not None:
-        meta_path = Path(meta).expanduser().resolve()
-        if overlaps(root, meta_path):
-            raise SubtitleError("Meta folder must be outside the project folder")
-        if overlaps(output, meta_path):
-            raise SubtitleError("Meta folder must differ from the delivery folder")
+    process_path = None
+    if process is not None:
+        process_path = Path(process).expanduser().resolve()
+        if overlaps(root, process_path):
+            raise SubtitleError("Process folder must be outside the project folder")
+        if overlaps(output, process_path):
+            raise SubtitleError("Process folder must differ from the delivery folder")
 
     titles = discover(root)
     if not titles:
@@ -475,13 +591,13 @@ def deliver_project(
         results.append(entry)
 
     if relocate:
-        if meta_path is not None:
+        if process_path is not None:
             unresolved = [
                 title.directory
                 for title in titles
                 if title.directory not in set(processed)
             ]
-            _move_metadata(root, meta_path, processed, unresolved)
+            _move_metadata(root, process_path, processed, unresolved)
         else:
             for directory in sorted(
                 (path for path in root.rglob("*") if path.is_dir()),
@@ -500,7 +616,7 @@ def deliver_project(
         "updated": _now(),
         "project": str(root),
         "output": str(output),
-        "meta": str(meta_path) if meta_path is not None else None,
+        "process": str(process_path) if process_path is not None else None,
         "video_mode": video_mode,
         "relocate": relocate,
         "titles": results,
@@ -508,7 +624,7 @@ def deliver_project(
         "project_removed": not root.exists(),
         "leftover": leftover,
     }
-    report_dir = meta_path if meta_path is not None else (root if root.exists() else None)
+    report_dir = process_path if process_path is not None else (root if root.exists() else None)
     if report_dir is not None:
         write_json(report_dir / "delivery.json", report)
 
@@ -524,8 +640,8 @@ def deliver_project(
         f"{placed} video(s), {subtitle_count} subtitle file(s)"
     )
     progress(f"Delivery folder: {output}")
-    if meta_path is not None:
-        progress(f"Process folder: {meta_path}")
+    if process_path is not None:
+        progress(f"Process folder: {process_path}")
     if root.exists() and relocate:
         progress(
             f"Project folder kept ({len(leftover)} item(s) left): {root}"

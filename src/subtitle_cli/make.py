@@ -29,7 +29,7 @@ from .core import (
     atomic_write,
     write_json,
 )
-from .deliver import deliver_project, overlaps
+from .deliver import is_legacy_layout, migrate_legacy, overlaps, place_video
 from .formats import read_cues
 
 MAX_EXTRACT_WORKERS = 8
@@ -52,7 +52,7 @@ def _duration(seconds: float) -> str:
 
 def _cue_count(job: dict) -> int | None:
     try:
-        return len(read_cues(job["directory"] / f"{job['name']}.en.srt"))
+        return len(read_cues(job["delivery"] / f"{job['name']}.en.srt"))
     except (OSError, SubtitleError, ValueError):
         return None
 
@@ -149,18 +149,23 @@ def signature(source: Path, args, language: str) -> list:
 
 
 def complete(
-    directory: Path, name: str, source: Path, args, language: str
+    directory: Path,
+    name: str,
+    source: Path,
+    args,
+    language: str,
+    delivery: Path,
 ) -> bool:
     if args.force:
         return False
     stamp = directory / f"{name}.source.json"
-    en = directory / f"{name}.en.srt"
-    zh = directory / f"{name}.zh.srt"
+    en = delivery / f"{name}.en.srt"
+    zh = delivery / f"{name}.zh.srt"
     if not (stamp.is_file() and en.is_file() and zh.is_file()):
         return False
     required = {"en", "zh", *args.also}
     if any(
-        not (directory / f"{name}.{target}.{fmt}").is_file()
+        not (delivery / f"{name}.{target}.{fmt}").is_file()
         for target in required
         for fmt in args.format
     ):
@@ -237,7 +242,10 @@ def _job_namespace(job: dict) -> SimpleNamespace:
     args.command = "translate" if job["subtitle"] else "run"
     args.emit = job.get("emit")
     args.input = job["source"]
-    args.output = job["directory"]
+    args.output = job["delivery"]
+    args.process = job["directory"]
+    args.place_video = False
+    args.video_mode = "none"
     args.name = job["name"]
     args.format = job["format"]
     args.also = job["also"]
@@ -331,11 +339,33 @@ def process(args) -> None:
     files = discover(input_path)
     if not files:
         raise SubtitleError(f"No supported media or subtitle files in {input_path}")
+    batch = input_path.is_dir()
     root = (
         args.output or input_path.parent / f"{input_path.stem}.subtitles"
     ).expanduser().resolve()
-    if input_path.is_dir() and (root == input_path or input_path in root.parents):
-        raise SubtitleError("Output directory must be outside the input folder")
+    if batch and (root == input_path or input_path in root.parents):
+        raise SubtitleError("Output folder must be outside the input folder")
+    process_arg = getattr(args, "process", None)
+    process_root = (
+        Path(process_arg).expanduser().resolve()
+        if process_arg
+        else root.with_name(root.name + ".process")
+    )
+    if batch and (process_root == input_path or input_path in process_root.parents):
+        raise SubtitleError("Process folder must be outside the input folder")
+    if overlaps(root, process_root):
+        raise SubtitleError("Process folder must be outside the output folder")
+    if root.exists() and not root.is_dir():
+        raise SubtitleError(f"Output path is not a folder: {root}")
+    if process_root.exists() and not process_root.is_dir():
+        raise SubtitleError(f"Process path is not a folder: {process_root}")
+
+    video_mode = getattr(args, "video_mode", None) or "link"
+    if video_mode not in {"link", "copy", "none"}:
+        raise SubtitleError(
+            "make uses --video-mode link, copy or none; "
+            "run `subtitle deliver --video-mode move` after the batch to relocate originals"
+        )
 
     extract_workers = getattr(args, "extract_workers", None)
     if extract_workers is None:
@@ -348,21 +378,14 @@ def process(args) -> None:
             f"--extract-workers must be an integer from 0 to {MAX_EXTRACT_WORKERS}"
         )
 
-    deliver_to = getattr(args, "deliver", None)
-    video_mode = getattr(args, "video_mode", None)
-    if video_mode is not None and deliver_to is None:
-        raise SubtitleError("--video-mode requires --deliver")
-    delivery_root = None
-    if deliver_to is not None:
-        delivery_root = Path(deliver_to).expanduser().resolve()
-        if overlaps(root, delivery_root):
-            raise SubtitleError("Delivery folder must be outside the project folder")
-        video_mode = video_mode or "link"
-        if video_mode == "move":
-            raise SubtitleError(
-                "--deliver does not move source videos; "
-                "run `subtitle deliver --video-mode move` after the batch"
-            )
+    if is_legacy_layout(root):
+        migrate_legacy(
+            root,
+            process_root,
+            batch=batch,
+            video_mode=video_mode,
+            progress=progress,
+        )
 
     jobs = []
     for index, source in enumerate(files, 1):
@@ -373,11 +396,18 @@ def process(args) -> None:
             raise SubtitleError(
                 f"Cannot infer language of {source}; pass --source CODE"
             )
-        directory = (
-            root / source.parent.relative_to(input_path) / name
-            if input_path.is_dir()
-            else root
-        )
+        relative = source.parent.relative_to(input_path) if batch else Path()
+        delivery = (root / relative) if batch else root
+        directory = (process_root / relative / name) if batch else process_root
+        video_source = None
+        if subtitle:
+            for extension in sorted(MEDIA):
+                candidate = source.parent / f"{name}{extension}"
+                if candidate.is_file():
+                    video_source = candidate
+                    break
+        else:
+            video_source = source
         jobs.append(
             {
                 "index": index,
@@ -386,6 +416,9 @@ def process(args) -> None:
                 "name": name,
                 "language": language or "auto",
                 "directory": directory,
+                "delivery": delivery,
+                "video_source": video_source,
+                "video_mode": video_mode,
                 "format": args.format,
                 "also": args.also,
                 "config": args.config,
@@ -408,7 +441,12 @@ def process(args) -> None:
             except (OSError, ValueError):
                 pass
         job["done"] = complete(
-            job["directory"], job["name"], job["source"], args, job["language"]
+            job["directory"],
+            job["name"],
+            job["source"],
+            args,
+            job["language"],
+            job["delivery"],
         )
 
     pending_jobs = [job for job in jobs if not job["done"]]
@@ -424,6 +462,7 @@ def process(args) -> None:
         + (f" ({len(retried)} resumed from a previous failure or stop)" if retried else "")
     )
     progress(f"Output: {root}")
+    progress(f"Process: {process_root}")
     if retried:
         progress("Resuming: " + ", ".join(retried))
 
@@ -432,7 +471,7 @@ def process(args) -> None:
         if job["done"]:
             record = {"state": "complete"}
             kept = previous.get(job["index"], {})
-            for key in ("started", "finished", "seconds", "cues"):
+            for key in ("started", "finished", "seconds", "cues", "video"):
                 if key in kept:
                     record[key] = kept[key]
             records[job["index"]] = record
@@ -450,7 +489,8 @@ def process(args) -> None:
                 "index": job["index"],
                 "name": job["name"],
                 "input": str(job["source"]),
-                "output": str(job["directory"]),
+                "output": str(job["delivery"]),
+                "process": str(job["directory"]),
                 "state": state,
             }
             for key in (
@@ -458,6 +498,7 @@ def process(args) -> None:
                 "finished",
                 "seconds",
                 "cues",
+                "video",
                 "error",
                 "stage",
                 "value",
@@ -475,6 +516,8 @@ def process(args) -> None:
             "running": states.count("running"),
             "pending": states.count("pending"),
             "interrupted": "interrupted" in states,
+            "output": str(root),
+            "process": str(process_root),
             "failures": failures,
             "jobs": entries,
         }
@@ -482,8 +525,8 @@ def process(args) -> None:
     def save_summary() -> dict:
         summary = summarize()
         try:
-            root.mkdir(parents=True, exist_ok=True)
-            write_json(root / "batch-status.json", summary)
+            process_root.mkdir(parents=True, exist_ok=True)
+            write_json(process_root / "batch-status.json", summary)
         except OSError:
             pass
         return summary
@@ -553,7 +596,8 @@ def process(args) -> None:
                 "state": "running",
                 "started": started,
                 "input": str(job["source"]),
-                "output": str(job["directory"]),
+                "output": str(job["delivery"]),
+                "process": str(job["directory"]),
             }
             write_json(status_path, record)
             records[index] = record
@@ -570,8 +614,15 @@ def process(args) -> None:
                 save_summary()
 
             job["emit"] = report
+            video_action = "not placed"
             try:
                 export_tracks(_job_namespace(job))
+                if job["video_source"] is not None and video_mode != "none":
+                    video_action = place_video(
+                        job["video_source"],
+                        job["delivery"] / job["video_source"].name,
+                        video_mode,
+                    )
                 write_json(
                     job["directory"] / f"{job['name']}.source.json",
                     signature(job["source"], args, job["language"]),
@@ -584,7 +635,8 @@ def process(args) -> None:
                     "finished": _now(),
                     "seconds": elapsed,
                     "input": str(job["source"]),
-                    "output": str(job["directory"]),
+                    "output": str(job["delivery"]),
+                    "process": str(job["directory"]),
                     "error": "Interrupted",
                 }
                 write_json(status_path, record)
@@ -600,7 +652,8 @@ def process(args) -> None:
                     "finished": _now(),
                     "seconds": elapsed,
                     "input": str(job["source"]),
-                    "output": str(job["directory"]),
+                    "output": str(job["delivery"]),
+                    "process": str(job["directory"]),
                     "error": message,
                 }
                 write_json(status_path, record)
@@ -610,7 +663,8 @@ def process(args) -> None:
                         "index": index,
                         "name": job["name"],
                         "input": str(job["source"]),
-                        "output": str(job["directory"]),
+                        "output": str(job["delivery"]),
+                        "process": str(job["directory"]),
                         "error": message,
                     }
                 )
@@ -628,8 +682,14 @@ def process(args) -> None:
                 "finished": _now(),
                 "seconds": elapsed,
                 "input": str(job["source"]),
-                "output": str(job["directory"]),
+                "output": str(job["delivery"]),
+                "process": str(job["directory"]),
+                "video": video_action,
             }
+            if video_mode != "none" and job["video_source"] is not None:
+                progress_video = f", video {video_action}"
+            else:
+                progress_video = ""
             if cues is not None:
                 record["cues"] = cues
             write_json(status_path, record)
@@ -642,7 +702,7 @@ def process(args) -> None:
             )
             progress(
                 f"[{index}/{len(jobs)}] Complete: {job['source']} "
-                f"({detail}{_duration(elapsed)})"
+                f"({detail}{_duration(elapsed)}{progress_video})"
             )
     finally:
         prefetcher.close()
@@ -652,8 +712,8 @@ def process(args) -> None:
             except (ValueError, OSError):
                 pass
         summary = save_summary()
-        if input_path.is_dir():
-            report_path = write_markdown_report(root, summary, jobs)
+        if batch:
+            report_path = write_markdown_report(process_root, summary, jobs)
             if report_path is not None:
                 progress(f"Report: {report_path}")
         progress(
@@ -667,16 +727,8 @@ def process(args) -> None:
             progress(
                 "Failed jobs: "
                 + names
-                + f". See {root / 'batch-status.json'}; rerun the same command to resume."
+                + f". See {process_root / 'batch-status.json'}; rerun the same command to resume."
             )
-
-    if delivery_root is not None:
-        deliver_project(
-            root,
-            delivery_root,
-            video_mode=video_mode,
-            progress=progress,
-        )
 
     if failures:
         names = ", ".join(item["name"] for item in failures[:3])
@@ -684,5 +736,5 @@ def process(args) -> None:
             names += f" (+{len(failures) - 3} more)"
         raise SubtitleError(
             f"{len(failures)} job(s) failed: {names}. "
-            f"Inspect {root / 'batch-status.json'} and rerun the same command to resume."
+            f"Inspect {process_root / 'batch-status.json'} and rerun the same command to resume."
         )

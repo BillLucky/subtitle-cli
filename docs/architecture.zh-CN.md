@@ -95,22 +95,28 @@ subtitle INPUT
 
 ## 成片布局与过程信息分离
 
-`make` 面向处理过程：每个标题单独一个文件夹，里面是字幕轨、JSON 报告、`status.json` 与 `.state/`。播放器和媒体库则习惯在视频旁边寻找主名相同、带语言标记的字幕（`Lesson One.mp4`、`Lesson One.en.srt`、`Lesson One.zh.srt`）。`deliver.py` 在不重新编码、不重新切句的前提下把两种形态连接起来：
+每次产出（`make`、`run`、`translate`）默认写入两个相邻文件夹：
 
-- **发现：** 扫描项目中的 `<name>.<语言>.<格式>`（`srt` 或 `vtt`）字幕文件，从 `<name>.source.json` 的第一项读取源视频路径，缺失时回退到 `batch-status.json`。相对子目录在成片目录中保持同名结构。
-- **视频放置：** `--video-mode link`（默认）在成片目录为源视频建立硬链接，硬链接失败（例如跨文件系统）时回退为符号链接；`copy` 复制；`move` 重命名（跨设备时复制后替换），目标已存在且不是同一文件时拒绝覆盖；`none` 不放置视频。硬链接与原文件共享 inode，不占额外磁盘空间，源目录保持不变，除非用户自行删除或选择 `move`。
-- **字幕与过程文件：** 默认只复制字幕，项目目录不动。加 `--relocate` 时字幕移入成片目录；同时给出 `--meta DIR` 时，剩余的所有 JSON 报告、状态文件、日志与 `.state/` 目录移入独立的过程信息文件夹，清空后的标题目录与项目目录会被删除。`delivery.json` 记录每个动作、失败项以及项目目录是否被移除。目标路径冲突、目录重叠，以及 `--meta` 未配合 `--relocate`，都会在改动任何文件前报错。
-- **批次集成：** `make --deliver DIR` 在批次结束后执行同样的非破坏性交付步骤；它只接受 `link`、`copy`、`none`，确保批次验证成功前不会移动源视频。
+- **成片目录**（`<输入>.subtitles`，或 `-o DIR`）：只放媒体与字幕。媒体任务会在 `<name>.<语言>.<格式>` 旁放置 `<name><扩展名>` 的硬链接（无法硬链接时回退为符号链接），播放器与媒体库会自动加载带语言标记的两条字幕轨。
+- **过程目录**（`<成片>.process`，或 `--process DIR`）：QA 报告、源标记、`status.json`、批次 `batch-status.json` / `batch-report.md` 以及 `.state/` 缓存。`export_tracks` 把字幕写入成片目录，把全部 JSON/缓存/状态写入过程目录；`output_lock` 锁定过程目录，因此成片目录里不会出现 `.state`。
+
+`make.process` 为每个标题保留一个过程目录（文件夹输入为 `<过程>/<相对路径>/<name>/`，单文件输入为过程根目录），并为每个输入子目录保留共享的成片目录。`_job_namespace` 把两个根目录传给 `export_tracks`；`make` 自己负责放置视频（`link`/`copy`/`none`），因此 ASR 任务与"字幕 + 伴随视频"任务都能得到可直接播放的成片目录。完成检查从过程目录读取源标记、从成片目录读取字幕与时间码，重跑因此会跳过已完成配对且不改动成片目录。如果成片路径上发现旧版本（0.8 之前）工作目录，`deliver.migrate_legacy` 会就地升级：字幕移到链接视频旁，JSON/状态移到过程目录，下一批直接沿用迁移后的标记续跑。
+
+`deliver.py` 仍用于显式整理旧项目或移动源视频：
+
+- **发现：** 扫描旧项目的 `<name>.<语言>.<格式>` 字幕，从 `<name>.source.json` 读取源视频，缺失时回退到 `batch-status.json`；保留嵌套目录。
+- **视频模式：** `link` 硬链接（失败时符号链接）、`copy` 复制、`move` 移动原文件（目标存在且不同则拒绝覆盖）、`none` 跳过视频。
+- **迁移：** 不加 `--relocate` 时不改动项目、只复制字幕；`--relocate` 把字幕移出；同时给出 `--process DIR` 时把剩余全部 JSON、日志与 `.state/` 缓存移入过程目录并删除空目录，动作记录在 `delivery.json`。路径冲突、目录重叠、`--process` 未配合 `--relocate`，以及已经是成片目录的情况，都会在改动文件前拒绝。
 
 ## 失败隔离与断点续跑
 
 ### 状态文件
 
-- `<输出>/<name>/status.json`：`running`、`complete`、`failed` 或 `interrupted`，附带开始/结束时间、耗时秒数、完成任务的字幕条数、输入、输出与错误信息；运行中还会记录当前 `stage`/`value`/`total`/`unit`。
-- `<输出>/batch-status.json`：实时批次计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、失败列表以及每个任务的状态、耗时、字幕条数与阶段进度。
-- `<output>/batch-report.md`：文件夹批次的 Markdown 复核表（状态、耗时、条数、各轨 fast/brief 数、未翻译条目、错误）。它在计划生成后以及每次任务状态变化后原子重写，因此进程被杀也能留下准确快照。字段参考与实战经验见[长时间批处理运维](operations.zh-CN.md)。
-- `<name>.source.json`（`make` 生成）：用于判断配对是否完成的源文件标记与参数。
-- `.state/lock`：每个输出目录的 `flock`；第二个写入者会收到 `Another run is writing`。
+- `<过程>/<name>/status.json`：`running`、`complete`、`failed` 或 `interrupted`，附带开始/结束时间、耗时秒数、完成任务的字幕条数、输入、输出与错误信息；运行中还会记录当前 `stage`/`value`/`total`/`unit`。
+- `<过程>/batch-status.json`：实时批次计数（`complete`、`failed`、`running`、`pending`、`interrupted`）、失败列表以及每个任务的状态、耗时、字幕条数与阶段进度。
+- `<过程>/batch-report.md`：文件夹批次的 Markdown 复核表（状态、耗时、条数、各轨 fast/brief 数、未翻译条目、错误）。它在计划生成后以及每次任务状态变化后原子重写，因此进程被杀也能留下准确快照。字段参考与实战经验见[长时间批处理运维](operations.zh-CN.md)。
+- `<过程>/<name>.source.json`（`make` 生成）：用于判断配对是否完成的源文件标记与参数。
+- `.state/lock`：每个过程目录的 `flock`；第二个写入者会收到 `Another run is writing`。
 
 单个任务失败不会中断整个文件夹。调度器记录错误、继续处理剩余文件，全部尝试结束后打印总结并以状态码 `1` 退出。每完成一个任务会打印字幕条数与耗时（`[i/N] Complete: … (547 cues, 16m48s)`）。重跑同一命令会跳过已完成配对，并从缓存的 ASR 分块与翻译批次重试未完成、失败或中断的任务。按 Ctrl+C 会把当前任务标为 `interrupted`，保留缓存分块、翻译批次与预取 WAV，并以 `130` 退出。
 
@@ -125,8 +131,8 @@ subtitle INPUT
 
 ## 测试与验证
 
-- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（79 项）。
-- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json` 实时更新（含阶段进度）、重跑跳过已完成任务、音频预取就绪、Markdown 报告与 `--deliver`；`deliver` 测试验证硬链接、符号链接回退、复制/移动/跳过模式、双文件夹重组、过程信息分离、嵌套目录、缺失源视频、路径校验与 CLI 命令；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源、HTTP 诊断、未翻译降级与整段空隙延展。
+- 不依赖 GPU 或网络的单元测试：`uv run --no-sync python -m unittest discover -s tests -v`（84 项）。
+- `make` 测试通过模拟重任务通道验证失败隔离、`batch-status.json` 实时更新（含阶段进度）、重跑跳过已完成任务、音频预取就绪、Markdown 报告、成片/过程目录分离与旧项目自动升级；`deliver` 测试验证硬链接、符号链接回退、复制/移动/跳过模式、双文件夹重组、过程信息分离、嵌套目录、缺失源视频、路径校验、已成片目录与 CLI 命令；`cli` 测试验证帮助示例与视频随字幕链接；`asr` 测试验证音频缓存复用、有界 FFmpeg 命令，以及语言标签缺失分块的延后重试；`translate` 测试验证配置来源、HTTP 诊断、未翻译降级与整段空隙延展。
 - 浏览器脚本语法检查：`node --check src/subtitle_cli/studio/app.js`。
 - 环境变化后的真实 ASR 冒烟测试：`uv sync --locked --extra mlx`，再对示例媒体运行 `--duration 5 --offline --original-only`。
 

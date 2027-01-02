@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 — 2027-01-02
+
+- **One command, clean results by default.** `subtitle .`, `subtitle video.mp4`, `subtitle make`, `subtitle run` and `subtitle translate` now write a clean delivery folder (subtitles plus a hard-linked video with the same stem, ready for players) and a sibling `<delivery>.process` folder holding QA JSON, source stamps, status files, batch reports and `.state/` caches. No second `deliver` command or flags are needed.
+- `-o DIR` chooses the delivery folder; the new `--process DIR` chooses the process folder. `--video-mode link|copy|none` on `make`/`run` (default `link`, hard link with symlink fallback; originals are never moved).
+- Projects from 0.7 and earlier are upgraded automatically in place the next time `subtitle .` runs: subtitles move beside a linked video, metadata moves to the process folder, and completed jobs resume without reprocessing. `subtitle deliver` remains for explicit organization and for `--video-mode move`; its process flag is now `--process` (`--meta` is still accepted), and it refuses folders that are already clean.
+- Friendlier `--help`: the top-level help starts with the one-command quick start and the default output layout; every command help ends with concrete examples (`subtitle --help`, `subtitle make --help`), and running `subtitle` without arguments prints the help. All `make`/`run`/`translate` options gained descriptions.
+- `batch-status.json` job entries and `status.json` now record both `output` (delivery) and `process` folders plus the video action; the batch summary also stores `output` and `process` roots. `batch-report.md` and `batch-status.json` live in the process folder.
+- Tests: 84 passing, including default delivery/process separation, video linking for `run`, friendly help pages, auto-upgrade of a legacy project on resume, and rejected overlapping folders.
+
 ## 0.7.0 — 2027-01-02
 
 - Added `subtitle deliver PROJECT [-o DIR]`: builds a clean playback folder that pairs each video with its subtitles using the player/media-server convention (`Name.mp4`, `Name.en.srt`, `Name.zh.srt` in one folder), so VLC, IINA, mpv, Plex, and Jellyfin pick up both tracks automatically. Subtitles are copied by default and existing project files stay in place.

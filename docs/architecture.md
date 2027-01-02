@@ -95,22 +95,28 @@ Typical tuning:
 
 ## Delivery layout and process separation
 
-`make` optimises for processing: each title gets its own folder with tracks, JSON reports, `status.json`, and `.state/`. Players and media servers instead look for subtitles beside the video with a matching stem and a language tag (`Lesson One.mp4`, `Lesson One.en.srt`, `Lesson One.zh.srt`). `deliver.py` bridges the two shapes without re-encoding or re-segmenting anything:
+Every producing command (`make`, `run`, `translate`) writes two sibling folders by default:
 
-- **Discovery:** it scans the project for subtitle files named `<name>.<language>.<format>` (`srt` or `vtt`) and reads the source video from `<name>.source.json` (first item), falling back to `batch-status.json`. Relative subfolders are preserved in the delivery folder.
-- **Video placement:** `--video-mode link` (default) hard-links each source video into the delivery folder and falls back to a symlink when hard links fail (for example across filesystems); `copy` duplicates it; `move` renames it (cross-device copy plus replace) and refuses to overwrite a different file; `none` skips videos. Hard links share inodes with the originals, so no extra disk space is used and the source folder stays untouched until the user deletes it or chooses `move`.
-- **Subtitles and process files:** by default subtitles are copied and the project is untouched. With `--relocate`, subtitles move into the delivery folder; with `--meta DIR`, every remaining JSON report, status file, log, and `.state/` directory moves into a separate process folder, and emptied title/project folders are removed. `delivery.json` records every action, failure, and whether the project was removed. Destination collisions, overlapping folders, and `--meta` without `--relocate` are rejected before any file changes.
-- **Batch integration:** `make --deliver DIR` runs the same non-destructive delivery step after a batch ends; it accepts `link`, `copy`, or `none` so source videos are never relocated before the batch is verified.
+- **Delivery folder** (`<input>.subtitles`, or `-o DIR`): only media and subtitle tracks. For media jobs a hard link named `<name><ext>` (falling back to a symbolic link) is placed beside `<name>.<language>.<format>`, so players and media servers load the language-tagged tracks automatically.
+- **Process folder** (`<delivery>.process`, or `--process DIR`): QA reports, source stamps, `status.json`, batch `batch-status.json` / `batch-report.md`, and `.state/` caches. `export_tracks` writes subtitles to the delivery folder and every JSON/cache/state file to the process folder; `output_lock` locks the process folder, keeping `.state` out of the delivery folder.
+
+`make.process` keeps one process directory per title (`<process>/<relative>/<name>/` for folders, the process root for a single file) and a shared delivery directory per input subfolder. `_job_namespace` passes both roots to `export_tracks`; `make` places videos itself (`link` / `copy` / `none`) so ASR jobs and subtitle-with-companion-video jobs both produce a playable delivery folder. Completion checks read the source stamp from the process folder and subtitles from the delivery folder, so reruns skip finished pairs without touching the delivery folder. A pre-0.8 workspace found at the delivery path is upgraded in place by `deliver.migrate_legacy`: subtitles move up beside a linked video, JSON/state moves to the process folder, and the next batch resumes from the migrated stamps.
+
+`deliver.py` remains for explicit organization of old projects or relocating originals:
+
+- **Discovery:** scans a legacy project for `<name>.<language>.<format>` subtitles and reads the source video from `<name>.source.json`, falling back to `batch-status.json`; nested folders are preserved.
+- **Video modes:** `link` hard-links (symlink fallback), `copy` duplicates, `move` relocates originals (refusing to overwrite a different file), and `none` skips videos.
+- **Relocation:** without `--relocate` the project is untouched and subtitles are copied; `--relocate` moves subtitles out, and `--process DIR` moves every remaining JSON, log, and `.state/` cache into the process folder, removes emptied folders, and records actions in `delivery.json`. Collisions, overlapping folders, `--process` without `--relocate`, and already-clean folders are rejected before files change.
 
 ## Failure isolation and resumption
 
 ### Per-job state
 
-- `<output>/<name>/status.json`: `running`, `complete`, `failed`, or `interrupted`, with start/finish timestamps, elapsed seconds, cue count for completed jobs, input, output, error message, and while running the current `stage`/`value`/`total`/`unit`.
-- `<output>/batch-status.json`: live batch counts (`complete`, `failed`, `running`, `pending`, `interrupted`), failure list, and each job's state with timing, cue and stage/progress fields.
-- `<output>/batch-report.md`: Markdown review table for folder runs (state, duration, cues, fast/brief counts per track, untranslated cues, errors). It is rewritten atomically after the plan is created and after every job state transition, so a killed process still leaves an accurate snapshot. See [Operating long batches](operations.md) for a field reference and field lessons.
-- `<name>.source.json` (from `make`): source identity and options used for the completion check.
-- `.state/lock`: per-output `flock`; a second writer fails with `Another run is writing`.
+- `<process>/<name>/status.json`: `running`, `complete`, `failed`, or `interrupted`, with start/finish timestamps, elapsed seconds, cue count for completed jobs, input, output, error message, and while running the current `stage`/`value`/`total`/`unit`.
+- `<process>/batch-status.json`: live batch counts (`complete`, `failed`, `running`, `pending`, `interrupted`), failure list, and each job's state with timing, cue and stage/progress fields.
+- `<process>/batch-report.md`: Markdown review table for folder runs (state, duration, cues, fast/brief counts per track, untranslated cues, errors). It is rewritten atomically after the plan is created and after every job state transition, so a killed process still leaves an accurate snapshot. See [Operating long batches](operations.md) for a field reference and field lessons.
+- `<process>/<name>.source.json` (from `make`): source identity and options used for the completion check.
+- `.state/lock`: per-process-folder `flock`; a second writer fails with `Another run is writing`.
 
 A failed job does not stop the rest of the folder. The scheduler records the error, continues with remaining files, prints a summary, and exits `1` after all jobs have been attempted. Each completed job logs its cue count and elapsed time (`[i/N] Complete: … (547 cues, 16m48s)`). Rerunning the same command skips completed pairs and retries pending, failed, or interrupted jobs using their cached ASR chunks and translation batches. An interrupt (Ctrl+C) writes `interrupted` for the active job, keeps cached chunks/batches and any prefetched WAV, and exits `130`.
 
@@ -125,8 +131,8 @@ A failed job does not stop the rest of the folder. The scheduler records the err
 
 ## Testing and verification
 
-- Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (79 tests).
-- `make` tests use a mocked heavy lane to verify failure isolation, live `batch-status.json` updates with timing/cue/stage fields, resume-skip behavior, audio prefetch readiness, the Markdown report, and `--deliver`; `deliver` tests verify hard links, symlink fallback, copy/move/none modes, two-folder relocation, metadata separation, nested folders, missing sources, path validation, and the CLI command; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag; `translate` tests verify configuration origin reporting, HTTP error diagnostics, untranslated fallback, and full-gap cue extension.
+- Unit tests run without GPU or network: `uv run --no-sync python -m unittest discover -s tests -v` (84 tests).
+- `make` tests use a mocked heavy lane to verify failure isolation, live `batch-status.json` updates with timing/cue/stage fields, resume-skip behavior, audio prefetch readiness, the Markdown report, delivery/process separation, and automatic legacy upgrade; `deliver` tests verify hard links, symlink fallback, copy/move/none modes, two-folder relocation, process-file separation, nested folders, missing sources, path validation, already-clean folders, and the CLI command; `cli` tests verify help examples and video linking beside subtitles; `asr` tests verify audio cache reuse, the bounded FFmpeg command, and deferred retry of chunks whose reply lacks a language tag; `translate` tests verify configuration origin reporting, HTTP error diagnostics, untranslated fallback, and full-gap cue extension.
 - Browser JavaScript syntax check: `node --check src/subtitle_cli/studio/app.js`.
 - Real ASR smoke test after environment changes: `uv sync --locked --extra mlx` and run a short `--duration 5 --offline --original-only` job on sample media.
 

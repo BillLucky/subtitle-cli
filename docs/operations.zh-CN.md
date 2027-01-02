@@ -17,12 +17,14 @@ caffeinate -i nice -n 10 subtitle "/path/to/videos" \
   > /path/to/batch.log 2>&1 &
 ```
 
-`subtitle INPUT` 等价于 `subtitle make INPUT`，单个文件和文件夹都支持。用 `-o` 可以指定
-绝对输出目录；否则输出到输入文件夹旁的 `<输入文件夹名>.subtitles`。
+`subtitle INPUT` 等价于 `subtitle make INPUT`，单个文件和文件夹都支持。输出到输入文件夹旁的
+`<输入文件夹名>.subtitles`（成片目录：视频硬链接 + 同名英中字幕）；JSON、状态与缓存放在旁边的
+`<输入文件夹名>.subtitles.process`（过程目录）。`-o` 与 `--process` 可分别指定成片目录与过程目录。
+下文的 `batch-status.json`、`status.json`、`batch-report.md` 与 `.state/` 均位于过程目录。
 
 离开前确认三件事：
 
-1. 日志开头出现 `Batch plan: N jobs, C complete, P to process` 与 `Output: <root>`。
+1. 日志开头出现 `Batch plan: N jobs, C complete, P to process` 以及 `Output: <成片目录>` 与 `Process: <过程目录>`。
 2. 第一个任务启动后，`batch-status.json` 已经存在且是合法 JSON。
 3. 已经用 60 秒预览（`subtitle run ... --duration 60`）确认过端点、模型和译文风格。
 
@@ -35,7 +37,7 @@ tail -n 20 /path/to/batch.log
 
 python3 - <<'EOF'
 import json
-s = json.load(open("/path/to/output/batch-status.json"))
+s = json.load(open("/path/to/output.process/batch-status.json"))
 print(s["updated"], f'{s["complete"]}/{s["total"]} complete',
       s["failed"], "failed", s["running"], "running", s["pending"], "pending")
 for job in s["jobs"]:
@@ -43,14 +45,14 @@ for job in s["jobs"]:
         print(job["index"], job["state"], job["name"], job.get("error", ""))
 EOF
 
-cat "/path/to/output/<任务名>/status.json"
+cat "/path/to/output.process/<任务名>/status.json"
 ```
 
 - `batch-status.json` 在计划生成、任务开始、完成、失败、中断以及批次结束时都会原子重写一次。
   进程即使被强杀，留下的快照仍准确反映已完成情况。
 - 每个任务条目带有 `state`、`started`、`finished`、`seconds`、`cues`（已知时），运行中附带
   `stage`/`value`/`total`/`unit`，失败或中断时附带 `error`。任务目录内的 `status.json` 记录同一任务的这些字段。
-- 批次结束（或中断）时写入 `<output>/batch-report.md`：每个任务一行，含耗时、条数、各轨 `fast`/`brief` 数量、未翻译条目与错误。
+- 批次结束（或中断）时写入 `<process>/batch-report.md`：每个任务一行，含耗时、条数、各轨 `fast`/`brief` 数量、未翻译条目与错误。
 - 每行日志都以本地时间 `[HH:MM:SS]` 开头，每完成一个任务多一行 `[i/N] Complete: <文件> (547 cues, 16m48s)`。可以用最近几个
   任务的耗时估算剩余时间；翻译耗时随字幕条数变化，所以一部很长但说话稀疏的视频会远快于
   它的时长。
@@ -77,9 +79,9 @@ cat "/path/to/output/<任务名>/status.json"
 
 | 文件 | 写入时机 | 用途 |
 | --- | --- | --- |
-| `<输出目录>/batch-status.json` | 计划生成后与每次任务状态变化后 | 实时总览、失败列表、退出码上下文 |
-| `<输出目录>/<任务>/status.json` | 任务开始、完成、失败或中断时 | 决定下次运行时重试哪些任务 |
-| `<输出目录>/<任务>/<name>.qa.json` | 任务成功后 | 复核排版、语速、时长等提示 |
+| `<过程目录>/batch-status.json` | 计划生成后与每次任务状态变化后 | 实时总览、失败列表、退出码上下文 |
+| `<过程目录>/<任务>/status.json` | 任务开始、完成、失败或中断时 | 决定下次运行时重试哪些任务 |
+| `<过程目录>/<任务>/<name>.qa.json` | 任务成功后 | 复核排版、语速、时长等提示 |
 
 续跑规则（同一命令、同一输出目录）：
 
@@ -161,7 +163,7 @@ complete 的任务再看各自目录里的 `status.json`。
 ## 无人值守批次的起飞前清单
 
 - [ ] 已用目标端点与配置跑通 60 秒预览。
-- [ ] 选定输出目录下已经出现 `batch-status.json`。
+- [ ] 选定输出的过程目录下已经出现 `batch-status.json`。
 - [ ] 磁盘空间足够容纳字幕产物和 `.state` 缓存；输出目录在输入文件夹之外。
 - [ ] 机器保持唤醒，日志已重定向到文件。
 - [ ] 已记下续跑命令：同一条 `subtitle ...` 命令 + 相同输出目录。

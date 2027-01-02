@@ -14,7 +14,7 @@ Local subtitle studio for bilingual delivery: transcribe video and audio with on
 - **Resumable by default.** Completed ASR chunks and translation batches are cached under `.state/`. Press Ctrl+C, rerun the same command, and the job continues where it stopped.
 - **Built for real batches.** `subtitle /path/to/folder` plans a resumable batch: upcoming audio extractions run in parallel on the CPU while recognition and translation share one serial GPU lane. A failed file is recorded and skipped so the rest can finish; rerun the same command to retry it from its cache. `scripts/batch_subtitles.py` remains available for manifest-driven queues.
 - **Review and deliver in one place.** Waveform editing, shared text and timing edits, split/merge previews, undo that survives reloads, glossary replacements, reading-speed and line-width checks, custom delivery profiles, frame-stepping timing tools, and file-based review handoff.
-- **Clean deliverables, separate process files.** `subtitle deliver` pairs each video with language-tagged subtitles of the same stem (`<name>.mp4`, `<name>.en.srt`, `<name>.zh.srt`) in one playback folder, so VLC, IINA, mpv, Plex, and Jellyfin load both tracks automatically. JSON reports, status files, and caches can move to a separate process folder. Videos are hard-linked by default (no extra disk space, original untouched), or can be copied, moved, or left out.
+- **Playback-ready results by default.** Every run pairs each video with language-tagged subtitles of the same stem (`<name>.mp4`, `<name>.en.srt`, `<name>.zh.srt`) in one playback folder, so VLC, IINA, mpv, Plex, and Jellyfin load both tracks automatically, while JSON reports, status files, and caches go to a sibling `.process` folder. Videos are hard-linked by default (no extra disk space, original untouched), or can be copied or left out.
 
 ## Requirements
 
@@ -61,6 +61,8 @@ subtitle video.mp4 --source en --offline   # explicit language, cached ASR weigh
 subtitle "/path/to/lessons"                # process a folder sequentially
 ```
 
+Forgot an option? `subtitle --help` shows the one-command quick start and default layout, and `subtitle make --help` (or any `COMMAND --help`) lists every option with examples; running `subtitle` without arguments also prints the help.
+
 Check a short excerpt before committing to a long recording. The `run` command supports `--duration`, while `make` and the short `subtitle INPUT` form always process the whole input:
 
 ```sh
@@ -68,18 +70,19 @@ subtitle run "videos/interview.mkv" --source en --duration 60 -o output/preview
 subtitle run "videos/interview.mkv" --source en --config /path/to/config.toml -o output/interview
 ```
 
-Each generated pair is accompanied by a QA report:
+The default result is clean and ready to play: subtitles sit beside the video under the same stem, and process files live in a separate folder.
 
 ```text
-output/interview/
-  interview.en.srt      # English track
-  interview.zh.srt      # Simplified Chinese track with identical timing
-  interview.qa.json     # per-track layout, speed, and duration warning counts
-  status.json           # running / complete / failed / interrupted state for this job
-  .state/               # audio prefetch, ASR chunks, translation cache; keep for resumption
+output/interview/                # delivery folder: video + subtitles only
+  interview.mp4                  # hard link to the source video (original untouched, no extra space)
+  interview.en.srt               # English track
+  interview.zh.srt               # Simplified Chinese track with identical timing
+output/interview.process/        # process folder: JSON, status and caches only
+  interview.qa.json              # per-track layout, speed, and duration warning counts
+  .state/                        # audio prefetch, ASR chunks, translation cache; keep for resumption
 ```
 
-`subtitle`/`make` also writes `<name>.source.json` to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. A folder run additionally writes `<output>/batch-status.json`, refreshed atomically after every job transition, with per-job state, timestamps, duration, cue count, current stage/progress, and failure details, plus `<output>/batch-report.md` with a review table (reading-speed and short-cue counts per track, untranslated cues, errors).
+When translating an existing subtitle (`translate`) there is no video to place, so the delivery folder contains subtitles only. `run`/`translate`/`make` also write `<name>.source.json` in the process folder to remember what was already processed; `--force` regenerates a finished pair. Add `--format srt,vtt,txt` when you also need WebVTT or plain text. Repeat `--also ja` to add target languages. Use `-o DIR` to change the delivery folder and `--process DIR` to change the process folder; `--video-mode copy|none` copies videos instead of linking them, or delivers subtitles only. A folder run also writes `<process>/batch-status.json`, refreshed atomically after every job transition, with per-job state, timestamps, duration, cue count, current stage/progress, and failure details, plus `<process>/batch-report.md` with a review table (reading-speed and short-cue counts per track, untranslated cues, errors).
 
 ## Common workflows
 
@@ -94,7 +97,9 @@ output/interview/
 | Source track only, fully local | `subtitle run video.mp4 --source en --offline --original-only -o output/source` |
 | Convert between formats | `subtitle convert episode.en.srt episode.en.vtt` (SRT, VTT, TXT) |
 | Validate a paired delivery | `subtitle check episode.en.srt episode.zh.srt` |
-| Pair videos with subtitles and split process files | `subtitle deliver "output/project" -o "library" --meta "process" --relocate` |
+| Pair videos with subtitles and split process files | Default: `subtitle .` or `subtitle video.mp4` |
+| Custom delivery / process folder | add `-o DIR` / `--process DIR` |
+| Copy videos instead of linking / subtitles only | `--video-mode copy` / `--video-mode none` |
 | Review, edit, and export | `subtitle studio --media video.mp4 --en episode.en.srt --zh episode.zh.srt` |
 | List supported language codes | `subtitle languages` |
 
@@ -108,41 +113,28 @@ Scheduling is resource-aware:
 
 - **Parallel audio prefetch (CPU/disk):** bounded FFmpeg workers extract 16 kHz mono audio for upcoming media jobs ahead of time. The default is `max(2, min(4, CPU cores // 4))` low-priority workers; set `--extract-workers N` to change it (`0` disables prefetch). Prefetched WAVs live under `.state/audio/` and are deleted after their transcript completes (kept after a stop so a rerun does not re-extract).
 - **Serial heavy lane (GPU):** speech recognition and translation still run one file at a time, because MLX recognition and a local LLM server share the same GPU/Metal memory. Translation batches inside a job already run with `[llm] workers`.
-- **Failures do not block the batch:** if one file fails, its error goes to `<name>/status.json`, remaining files continue, and the run finishes with a summary in `<output>/batch-status.json` and exit code `1`.
-- **Live, resumable status:** log lines start with `[HH:MM:SS]`; `<output>/batch-status.json` is rewritten after every job transition (start, complete, fail, interrupt) and while a job runs it shows the current `stage` plus `value`/`total` progress. Each completion logs `[i/N] Complete: <file> (547 cues, 16m48s)`. A `SIGTERM` stop is recorded as `interrupted`. Rerun the same command to skip completed pairs and retry failed or interrupted jobs from cache. A single cue that keeps failing translation keeps its source text and is listed under `untranslated` instead of killing the job. See [operating long batches](docs/operations.md) for monitoring snippets and tuning guidance from a real 28-video run.
+- **Failures do not block the batch:** if one file fails, its error goes to `<name>/status.json` in the process folder, remaining files continue, and the run finishes with a summary in `<process>/batch-status.json` and exit code `1`.
+- **Live, resumable status:** log lines start with `[HH:MM:SS]`; `<process>/batch-status.json` is rewritten after every job transition (start, complete, fail, interrupt) and while a job runs it shows the current `stage` plus `value`/`total` progress. Each completion logs `[i/N] Complete: <file> (547 cues, 16m48s)`. A `SIGTERM` stop is recorded as `interrupted`. Rerun the same command to skip completed pairs and retry failed or interrupted jobs from cache. A single cue that keeps failing translation keeps its source text and is listed under `untranslated` instead of killing the job. See [operating long batches](docs/operations.md) for monitoring snippets and tuning guidance from a real 28-video run.
 
-A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. Output defaults to `<input>.subtitles` next to the input; pass `-o` to choose another location outside the input folder.
+A finished pair is skipped when its source stamp and matching timecodes still agree; use `--force` after changing the model or configuration. The delivery folder defaults to `<input>.subtitles` next to the input and the process folder to `<input>.subtitles.process`; `-o` and `--process` can point outside the input folder.
 
-To resume, rerun the same command. Completed pairs are skipped, failed or interrupted jobs are retried from their cached ASR chunks and translation batches, and pending jobs continue. Keep each output's `.state/` directory until you no longer need to resume.
+To resume, rerun the same command. Completed pairs are skipped, failed or interrupted jobs are retried from their cached ASR chunks and translation batches, and pending jobs continue. Keep the process folder's `.state/` directory until you no longer need to resume.
 
-### Delivery folder and process files
+### Why delivery and process folders are separated
 
-`make` stores results in per-title folders, which suits processing and resuming but not players: they do not look inside subfolders for subtitles. `subtitle deliver` lays out the finished material the way players and media servers expect, with the video and its language-tagged subtitles sharing one folder and one stem.
-
-```sh
-# Clean playback folder: hard-link videos (original untouched), copy subtitles, keep the project
-subtitle deliver "videos.subtitles" -o "videos.delivery"
-
-# Split into two folders: deliverables and process information; remove the emptied project
-subtitle deliver "videos.subtitles" -o "videos.delivery" \
-  --meta "videos.process" --relocate
-
-# One-step production: assemble the delivery folder when the batch ends
-subtitle make "/path/to/videos" -o "videos.subtitles" \
-  --deliver "videos.delivery" --video-mode link
-```
-
-The resulting layout:
+Every run produces two folders automatically:
 
 ```text
-videos.delivery/                    # deliverables: videos and subtitles only
-  Lesson One.mp4
+videos.subtitles/                 # delivery folder: videos + subtitles, drag into a player
+  Lesson One.mp4                  # hard link to the source video; the original stays put
   Lesson One.en.srt
   Lesson One.zh.srt
-videos.process/                     # process information: JSON, status, logs and caches
+  Lesson Two.mp4
+  Lesson Two.en.srt
+  Lesson Two.zh.srt
+videos.subtitles.process/         # process folder: JSON, status, reports and caches
   batch-status.json
   batch-report.md
-  delivery.json
   Lesson One/
     Lesson One.qa.json
     Lesson One.source.json
@@ -150,9 +142,18 @@ videos.process/                     # process information: JSON, status, logs an
     .state/
 ```
 
-- `--video-mode link` (default) creates a hard link to the source video inside the delivery folder, using no extra disk space and leaving the original where it is; when hard links are unavailable (for example across filesystems) it falls back to a symbolic link. `copy` duplicates the video, `move` relocates the original into the delivery folder, and `none` delivers subtitles only. `make --deliver` accepts only `link`, `copy`, and `none`, so a batch never moves source videos before you have verified it succeeded.
-- Without `--relocate`, the project folder stays exactly as it was; subtitles are copied into the delivery folder and videos are placed there. With `--relocate`, subtitles are moved out and emptied folders are cleaned up; when `--meta` is also given, every JSON report, status file, log, `delivery.json`, and `.state/` cache moves to the process folder and the emptied project folder is removed.
-- Video sources come from `<name>.source.json`, falling back to `batch-status.json`. If a source video is missing, its subtitles are still delivered, the command exits with an error, and `delivery.json` records the problem. The delivery folder can be rebuilt repeatedly: existing hard links, copied files, and already-moved videos are detected and kept.
+- Running `subtitle .` inside a video folder creates `<folder>.subtitles/` and `<folder>.subtitles.process/` next to it; `subtitle video.mp4` creates `video.subtitles/` and `video.subtitles.process/`. Players only auto-load subtitles that share the folder and stem with the video, so the delivery folder holds no JSON. VLC, IINA, mpv, Plex, and Jellyfin load `.en.srt` and `.zh.srt` as two selectable tracks.
+- Videos are hard-linked by default (`--video-mode link`): no extra disk space, originals untouched, with a symbolic-link fallback when hard links are unavailable (for example across filesystems). `--video-mode copy` duplicates videos and `--video-mode none` delivers subtitles only. To move original videos into the delivery folder, use `subtitle deliver ... --video-mode move` (below).
+- Projects from 0.7 and earlier (a `.subtitles` workspace with per-title folders of subtitles and JSON) are upgraded automatically the next time `subtitle .` runs. You can also organize one explicitly with `subtitle deliver`:
+
+```sh
+# Turn an old project into a delivery folder and a process folder (source videos stay put)
+subtitle deliver "old.subtitles" -o "library" --process "library.process" --relocate
+
+# Also move the original videos into the delivery folder
+subtitle deliver "old.subtitles" -o "library" --process "library.process" \
+  --video-mode move --relocate
+```
 
 ### Manifest queue
 
@@ -245,6 +246,7 @@ Nonempty `SUBTITLE_LLM_BASE_URL`, `SUBTITLE_LLM_MODEL`, and `SUBTITLE_LLM_API_KE
 | `Cannot lay out speech near Ns` | Update to the latest release; older builds failed on mixed-script or overlong ASR tokens. Rerun into the same output directory to reuse the cached transcript |
 | Some folder jobs failed | Read `<output>/batch-status.json` and the failed job's `status.json`, fix the cause, then rerun the same command; completed jobs are skipped and failed jobs resume from cache |
 | `deliver` reports `video source not found` | The source video was moved or deleted; restore it and rerun, or pass `--video-mode none` to deliver subtitles only |
+| `deliver` reports `Nothing to deliver` | The folder is already a clean delivery folder with subtitles and videos; it needs no further organization |
 | `Local ASR could not initialize` / no Metal device | Run in a normal Apple Silicon desktop session with GPU access; downloading weights again will not help |
 | Translation HTTP or connection error | The error line names the request URL, model and config origin; check endpoint, key and network, then rerun into the same output directory |
 | Endpoint rejects JSON mode | Set `json_mode = false`; omit `qwen_thinking` unless the endpoint supports it |

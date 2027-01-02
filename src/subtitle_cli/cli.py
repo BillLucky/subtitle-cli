@@ -13,7 +13,15 @@ from pathlib import Path
 
 from .asr import ALIGNER, MODEL, capture, remove_context_echo
 from .core import LANGUAGES, Cue, SubtitleError, atomic_write, write_json
-from .deliver import VIDEO_MODES, default_delivery, deliver_project
+from .deliver import (
+    VIDEO_MODES,
+    default_delivery,
+    deliver_project,
+    is_legacy_layout,
+    migrate_legacy,
+    overlaps,
+    place_video,
+)
 from .formats import (
     FORMATS,
     protect_dialogue_prefix,
@@ -82,13 +90,23 @@ def export_tracks(args) -> None:
     if name in {".", ".."} or Path(name).name != name:
         raise SubtitleError("--name must be a filename stem")
     directory = (args.output or Path(name + ".subtitles")).expanduser().resolve()
+    process = getattr(args, "process", None)
+    process_dir = (
+        Path(process).expanduser().resolve()
+        if process
+        else directory.with_name(directory.name + ".process")
+    )
+    if overlaps(directory, process_dir):
+        raise SubtitleError("Process folder must be outside the delivery folder")
     if getattr(args, "original_only", False) and args.also:
         raise SubtitleError("--original-only cannot be combined with --also")
     settings = (
         None if getattr(args, "original_only", False) else load_config(args.config)
     )
+    if is_legacy_layout(directory):
+        migrate_legacy(directory, process_dir, batch=False, progress=emit)
 
-    with output_lock(directory) as state:
+    with output_lock(process_dir) as state:
         context_echo_words_removed = 0
         if args.command == "translate":
             source = args.source
@@ -168,7 +186,7 @@ def export_tracks(args) -> None:
         for dest, text in files.items():
             atomic_write(dest, text)
         write_json(
-            directory / f"{name}.qa.json",
+            process_dir / f"{name}.qa.json",
             {
                 "source": source,
                 "cues_per_track": len(cues),
@@ -179,6 +197,12 @@ def export_tracks(args) -> None:
                 "untranslated": untranslated,
             },
         )
+        if args.command == "run" and getattr(args, "place_video", True):
+            mode = getattr(args, "video_mode", None) or "link"
+            if mode != "none":
+                target = directory / f"{name}{media.suffix}"
+                action = place_video(media, target, mode)
+                emit(f"Video: {action} -> {target}")
         for path in paths:
             print(path)
         emit(f"{len(cues)} aligned cues per track")
@@ -189,28 +213,157 @@ def export_tracks(args) -> None:
             )
 
 
+ROOT_EPILOG = """\
+Most of the time one command is enough:
+  subtitle .                         process every video in this folder (resumable)
+  subtitle video.mp4                 one video or audio file
+  subtitle lesson.en.srt             translate existing subtitles
+
+What you get by default:
+  <input>.subtitles/                 ready to play: video + <name>.en.srt + <name>.zh.srt
+  <input>.subtitles.process/         QA JSON, status files and caches (keep to resume)
+
+Other commands:
+  run        transcribe one media file
+  translate  translate one subtitle file
+  deliver    assemble a playback folder from an older project
+  convert    convert SRT / VTT / TXT
+  check      validate timing and print warning counts
+  languages  list supported language codes
+  studio     open the local subtitle editor
+
+Run `subtitle COMMAND --help` to see every option with examples.
+"""
+
+RUN_EPILOG = """\
+examples:
+  subtitle run video.mp4                          detect language, write EN + ZH subtitles
+  subtitle run video.mp4 --source en --offline    English media with cached ASR models
+  subtitle run meeting.mkv --duration 60 -o preview
+  subtitle run talk.mov --name interview -o output/interview
+
+result:
+  output/interview/             interview.mp4 link + interview.en.srt + interview.zh.srt
+  output/interview.process/     interview.qa.json + .state cache
+"""
+
+TRANSLATE_EPILOG = """\
+examples:
+  subtitle translate lesson.en.srt --source en -o output/lesson
+  subtitle translate lesson.zh.srt --source zh --also ja -o output/lesson-ja
+
+result:
+  output/lesson/                  lesson.en.srt + lesson.zh.srt (no video link)
+  output/lesson.process/          lesson.qa.json + .state cache
+"""
+
+MAKE_EPILOG = """\
+examples:
+  subtitle .                                process every video in the current folder
+  subtitle "/path/to/videos"                process a folder; rerun the same command to resume
+  subtitle video.mp4                        one file, default output video.subtitles/
+  subtitle lesson.en.srt                    translate existing subtitles
+  subtitle . --video-mode copy              copy videos instead of hard-linking them
+  subtitle . --format srt,vtt --also ja     add formats and languages
+  subtitle . --process /path/to/state       choose where JSON reports and caches go
+
+default result (ready to play):
+  <output>/<name>.mp4 link + <name>.en.srt + <name>.zh.srt in the same folder
+  <output>.process/   batch-status.json, batch-report.md, <name>/<name>.qa.json,
+                      status.json, <name>.source.json and .state/ caches
+
+notes:
+  - `subtitle INPUT` is shorthand for `subtitle make INPUT`.
+  - Source videos are hard-linked by default (no extra space, originals untouched);
+    --video-mode copy duplicates them, --video-mode none skips videos.
+  - To move originals into the playback folder later, use `subtitle deliver --video-mode move`.
+"""
+
+DELIVER_EPILOG = """\
+examples:
+  subtitle deliver old.subtitles -o library
+  subtitle deliver old.subtitles -o library --process library.process --relocate
+  subtitle deliver old.subtitles -o library --process library.process --video-mode move --relocate
+  subtitle deliver old.subtitles --video-mode none
+
+notes:
+  - Normally not needed: `subtitle .` and `subtitle video.mp4` already deliver a clean folder.
+  - Use it for projects created by older versions, or to rebuild/move an existing project.
+  - link (default) hard-links videos and falls back to symlinks; copy duplicates; move relocates;
+    none delivers subtitles only.
+  - --relocate moves subtitles out of the project; --process DIR also moves every JSON, log and
+    .state cache there and removes the emptied project folder.
+"""
+
+CONVERT_EPILOG = """\
+examples:
+  subtitle convert lesson.en.srt lesson.en.vtt
+  subtitle convert lesson.zh.srt lesson.zh.txt
+"""
+
+CHECK_EPILOG = """\
+examples:
+  subtitle check lesson.en.srt lesson.zh.srt
+  subtitle check output/interview/interview.en.srt output/interview/interview.zh.srt
+"""
+
+STUDIO_EPILOG = """\
+examples:
+  subtitle studio --media video.mp4 --en lesson.en.srt --zh lesson.zh.srt
+  subtitle studio --media video.mp4 --en output/lesson/lesson.en.srt \
+    --zh output/lesson/lesson.zh.srt --title "Lesson one"
+
+Then open http://127.0.0.1:8765 (change with --port).
+"""
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="subtitle",
-        description="Local speech recognition and synchronized bilingual subtitle export.",
+        description=(
+            "Local speech recognition, bilingual subtitle translation and a clean playback folder.\n"
+            "By default each run writes <name>.en.srt and <name>.zh.srt next to a linked copy\n"
+            "of the video, and keeps JSON/status/cache files in a separate .process folder."
+        ),
+        epilog=ROOT_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     root.add_argument(
         "--version", action="version", version=f"%(prog)s {version('subtitle-cli')}"
     )
-    sub = root.add_subparsers(dest="command", required=True)
+    sub = root.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
     run = sub.add_parser(
         "run",
-        help="Transcribe media locally and write paired Chinese and English tracks",
+        help="Transcribe one media file into paired EN + ZH subtitles",
+        epilog=RUN_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     existing = sub.add_parser(
         "translate",
-        help="Translate an existing UTF-8 SRT or VTT on its original timeline",
+        help="Translate an existing SRT or VTT on its original timeline",
+        epilog=TRANSLATE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     for command in (run, existing):
-        command.add_argument("input", type=Path)
-        command.add_argument("-o", "--output", type=Path, help="Output directory")
+        command.add_argument(
+            "input",
+            type=Path,
+            help="Media file (run) or subtitle file (translate)",
+        )
+        command.add_argument(
+            "-o",
+            "--output",
+            type=Path,
+            help="Delivery folder for subtitles and the linked video (default: ./<name>.subtitles)",
+        )
         command.add_argument(
             "--name", help="Output filename stem (defaults to the input stem)"
+        )
+        command.add_argument(
+            "--process",
+            type=Path,
+            help="Folder for QA JSON, status and caches (default: <output>.process)",
         )
         command.add_argument(
             "--format",
@@ -270,43 +423,97 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Export only the source track locally",
     )
+    run.add_argument(
+        "--video-mode",
+        choices=("link", "copy", "none"),
+        default=None,
+        help="How the source video joins the delivery folder: link (default), copy or none",
+    )
     existing.add_argument("--source", choices=LANGUAGES, required=True)
 
     automatic = sub.add_parser(
-        "make", help="Create paired subtitles for one file or a folder sequentially"
+        "make",
+        help="Process one file or a folder (the main command; `subtitle INPUT`)",
+        epilog=MAKE_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    automatic.add_argument("input", type=Path)
-    automatic.add_argument("-o", "--output", type=Path)
-    automatic.add_argument("--source", choices=["auto", *LANGUAGES], default="auto")
-    automatic.add_argument("--format", type=select_formats, default=["srt"])
-    automatic.add_argument("--also", action="append", choices=LANGUAGES, default=[])
-    automatic.add_argument("--config", type=Path)
-    automatic.add_argument("--context", default="")
-    automatic.add_argument("--offline", action="store_true")
-    automatic.add_argument("--force", action="store_true")
-    automatic.add_argument("--asr-model", default=MODEL)
-    automatic.add_argument("--aligner", default=ALIGNER)
-    automatic.add_argument("--audio-track", type=int, default=0)
+    automatic.add_argument(
+        "input", type=Path, help="Video, audio, subtitle file or folder"
+    )
+    automatic.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="Delivery folder (default: sibling <input>.subtitles)",
+    )
+    automatic.add_argument(
+        "--process",
+        type=Path,
+        help="Folder for QA JSON, status, batch reports and caches (default: <output>.process)",
+    )
+    automatic.add_argument(
+        "--source",
+        choices=["auto", *LANGUAGES],
+        default="auto",
+        help="Spoken language for media jobs (default: auto-detect)",
+    )
+    automatic.add_argument(
+        "--format",
+        type=select_formats,
+        default=["srt"],
+        help="Comma-separated output formats: srt,vtt,txt (default: srt)",
+    )
+    automatic.add_argument(
+        "--also",
+        action="append",
+        choices=LANGUAGES,
+        default=[],
+        help="Extra target language (repeatable), e.g. --also ja",
+    )
+    automatic.add_argument(
+        "--config",
+        type=Path,
+        help="LLM config TOML (default: ~/.config/subtitle-cli/config.toml)",
+    )
+    automatic.add_argument(
+        "--context", default="", help="Names and terms for this recording"
+    )
+    automatic.add_argument(
+        "--offline", action="store_true", help="Use only locally cached ASR models"
+    )
+    automatic.add_argument(
+        "--force", action="store_true", help="Redo completed jobs"
+    )
+    automatic.add_argument(
+        "--asr-model", default=MODEL, help="ASR model ID or local directory"
+    )
+    automatic.add_argument(
+        "--aligner", default=ALIGNER, help="Forced aligner model ID or local directory"
+    )
+    automatic.add_argument(
+        "--audio-track",
+        type=int,
+        default=0,
+        help="Zero-based audio track index (default: 0)",
+    )
     automatic.add_argument(
         "--extract-workers",
         type=worker_count,
         default=None,
-        help="Parallel audio extraction workers for folder jobs (0 disables prefetch; default: auto)",
-    )
-    automatic.add_argument(
-        "--deliver",
-        type=Path,
-        help="Also assemble a clean playback folder (videos + subtitles) at this path",
+        help="Parallel audio extraction workers for folder jobs (0-8; 0 disables prefetch; default: auto)",
     )
     automatic.add_argument(
         "--video-mode",
-        choices=VIDEO_MODES,
-        help="How --deliver places source videos (default: link)",
+        choices=("link", "copy", "none"),
+        default=None,
+        help="How videos join the delivery folder: link (default, no extra space), copy or none",
     )
 
     pack = sub.add_parser(
         "deliver",
-        help="Assemble a clean playback folder with videos and matching subtitles",
+        help="Assemble a clean playback folder from an older project",
+        epilog=DELIVER_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     pack.add_argument(
         "project", type=Path, help="Output folder produced by make, run or translate"
@@ -318,7 +525,9 @@ def parser() -> argparse.ArgumentParser:
         help="Delivery folder (default: sibling <name>.delivery)",
     )
     pack.add_argument(
+        "--process",
         "--meta",
+        dest="process",
         type=Path,
         help="Folder for JSON, status and cache files (requires --relocate)",
     )
@@ -331,20 +540,31 @@ def parser() -> argparse.ArgumentParser:
     pack.add_argument(
         "--relocate",
         action="store_true",
-        help="Move subtitles out of the project; with --meta move process files too and remove emptied folders",
+        help="Move subtitles out of the project; with --process move process files too and remove emptied folders",
     )
 
     convert = sub.add_parser(
-        "convert", help="Convert UTF-8 SRT / WebVTT to SRT, VTT or plain text"
+        "convert",
+        help="Convert UTF-8 SRT / WebVTT to SRT, VTT or plain text",
+        epilog=CONVERT_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    convert.add_argument("input", type=Path)
-    convert.add_argument("output", type=Path)
+    convert.add_argument("input", type=Path, help="UTF-8 .srt or .vtt file")
+    convert.add_argument("output", type=Path, help="Target .srt, .vtt or .txt file")
     audit = sub.add_parser(
-        "check", help="Validate cue timing, compare tracks and report layout warnings"
+        "check",
+        help="Validate cue timing, compare tracks and report layout warnings",
+        epilog=CHECK_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     audit.add_argument("tracks", nargs="+", type=Path)
     sub.add_parser("languages", help="List all supported language codes")
-    studio = sub.add_parser("studio", help="Open the local bilingual subtitle editor")
+    studio = sub.add_parser(
+        "studio",
+        help="Open the local bilingual subtitle editor",
+        epilog=STUDIO_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     studio.add_argument(
         "--media", type=Path, help="Browser-compatible MP4, WebM or audio"
     )
@@ -363,6 +583,9 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     cli = parser()
     arguments = sys.argv[1:]
+    if not arguments:
+        cli.print_help()
+        return 0
     commands = {
         "run",
         "translate",
@@ -392,7 +615,7 @@ def main() -> int:
             report = deliver_project(
                 project,
                 args.output or default_delivery(project),
-                meta=args.meta,
+                process=args.process,
                 video_mode=args.video_mode,
                 relocate=args.relocate,
                 progress=progress,

@@ -121,13 +121,13 @@ class DeliverTests(unittest.TestCase):
             output = base / "delivery"
             meta = base / "process"
             report = deliver_project(
-                project, output, meta=meta, video_mode="move", relocate=True
+                project, output, process=meta, video_mode="move", relocate=True
             )
 
             self.assertFalse(video.exists())
             self.assertFalse(project.exists())
             self.assertTrue(report["project_removed"])
-            self.assertEqual(report["meta"], str(meta.resolve()))
+            self.assertEqual(report["process"], str(meta.resolve()))
             self.assertTrue((output / "Lesson One.mp4").is_file())
             self.assertTrue((output / "Lesson One.en.srt").is_file())
             self.assertTrue((output / "Lesson One.zh.srt").is_file())
@@ -220,13 +220,23 @@ class DeliverTests(unittest.TestCase):
                 deliver_project(project, project / "delivery")
             meta = base / "process"
             with self.assertRaises(SubtitleError):
-                deliver_project(project, base / "delivery", meta=meta)
+                deliver_project(project, base / "delivery", process=meta)
             with self.assertRaises(SubtitleError):
                 deliver_project(
-                    project, base / "delivery", meta=meta, relocate=False
+                    project, base / "delivery", process=meta, relocate=False
                 )
             with self.assertRaises(SubtitleError):
-                deliver_project(project, base / "delivery", meta=base / "delivery", relocate=True)
+                deliver_project(project, base / "delivery", process=base / "delivery", relocate=True)
+
+    def test_deliver_rejects_a_folder_that_is_already_a_clean_delivery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            project, _, _ = build_project(base)
+            output = base / "library"
+            deliver_project(project, output, relocate=True, process=base / "process")
+            with self.assertRaises(SubtitleError) as result:
+                deliver_project(output, base / "again")
+            self.assertIn("Nothing to deliver", str(result.exception))
 
     def test_cli_deliver_command(self):
         with tempfile.TemporaryDirectory() as temporary:

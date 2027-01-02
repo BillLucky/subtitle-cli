@@ -50,4 +50,4 @@ python3 /path/to/subtitle-studio/scripts/subtitle.py --help
 
 交付时给出实际生成的中英字幕路径、可选原轨/其他语言、QA 结果和仍需人工复核的片段。没有复听、未确认术语或未调用真实翻译模型时，按实际验证范围说明。
 
-需要让播放器自动加载字幕时，用 `deliver PROJECT -o DIR` 把视频与同名语言字幕放进同一个成片目录（默认硬链接视频、复制字幕、不改动项目）；加 `--meta DIR --relocate` 可把 JSON、状态、日志与缓存迁到独立的过程信息文件夹，并用 `--video-mode move` 把源视频移入成片目录。`make --deliver DIR` 可在批次结束时直接生成成片目录。
+默认输出已经是可直接播放的结构：成片目录（默认 `<输入>.subtitles`）里放着视频硬链接与同名的 `.en.srt` / `.zh.srt`，过程信息目录（默认 `<成片>.process`）放 QA、状态与缓存；用 `-o DIR` 与 `--process DIR` 可改位置，`--video-mode copy|none` 可复制视频或只交付字幕（`make` 不移动源视频）。旧项目可用 `deliver PROJECT -o DIR --process DIR --relocate` 整理，或用 `deliver ... --video-mode move` 把源视频移入成片目录。
